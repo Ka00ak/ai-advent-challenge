@@ -1,16 +1,20 @@
-//! TUI на ratatui: три вкладки — «1 Чат», «2 API» и «3 MCP».
-//! В API-вкладке видно точное тело запроса к модели, включая схемы
-//! локальных инструментов и MCP-серверов. В MCP-вкладке серверы можно
-//! просматривать, подключать, добавлять и удалять.
+//! TUI на ratatui: четыре вкладки — «1 Чат», «2 API», «3 MCP» и
+//! «4 Планировщик». В API-вкладке видно точное тело запроса к модели,
+//! включая схемы локальных инструментов и MCP-серверов. В MCP-вкладке
+//! серверы можно просматривать, подключать, добавлять и удалять.
+//! Планировщик запускает фоновую задачу по таймеру и сохраняет каждый
+//! ответ в отдельный файл.
 
 use std::io::stdout;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
+use chrono::Local;
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers, MouseEventKind,
+    KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -28,6 +32,7 @@ use crate::catalog::ToolCatalog;
 use crate::domain::{ChatMessage, Exchange, Role};
 use crate::llm::ReqwestClient;
 use crate::mcp::McpClient;
+use crate::scheduler::{self, SavedRun, SchedulerState};
 use crate::servers::{ServerConfig, ServerManager};
 use crate::settings::{Settings, load_api_key};
 
@@ -36,16 +41,18 @@ pub enum Tab {
     Chat,
     Api,
     Mcp,
+    Scheduler,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 3] = [Tab::Chat, Tab::Api, Tab::Mcp];
+    pub const ALL: [Tab; 4] = [Tab::Chat, Tab::Api, Tab::Mcp, Tab::Scheduler];
 
     pub fn number(self) -> usize {
         match self {
             Tab::Chat => 1,
             Tab::Api => 2,
             Tab::Mcp => 3,
+            Tab::Scheduler => 4,
         }
     }
 
@@ -54,6 +61,7 @@ impl Tab {
             Tab::Chat => "Чат",
             Tab::Api => "API",
             Tab::Mcp => "MCP",
+            Tab::Scheduler => "Планировщик",
         }
     }
 }
@@ -145,6 +153,40 @@ impl McpField {
     }
 }
 
+/// Фокус на вкладке планировщика.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchedulerFocus {
+    Task,
+    Interval,
+    Button,
+}
+
+impl SchedulerFocus {
+    pub fn next(self) -> Self {
+        match self {
+            SchedulerFocus::Task => SchedulerFocus::Interval,
+            SchedulerFocus::Interval => SchedulerFocus::Button,
+            SchedulerFocus::Button => SchedulerFocus::Task,
+        }
+    }
+
+    pub fn previous(self) -> Self {
+        match self {
+            SchedulerFocus::Task => SchedulerFocus::Button,
+            SchedulerFocus::Interval => SchedulerFocus::Task,
+            SchedulerFocus::Button => SchedulerFocus::Interval,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            SchedulerFocus::Task => "задача",
+            SchedulerFocus::Interval => "интервал",
+            SchedulerFocus::Button => "кнопка",
+        }
+    }
+}
+
 /// Мини-форма добавления MCP-сервера. Аргументы вводятся одной строкой
 /// и разбиваются по пробелам.
 #[derive(Debug, Clone)]
@@ -201,6 +243,15 @@ enum AppEvent {
         label: String,
         result: Result<Arc<McpClient>, String>,
     },
+    SchedulerTick {
+        generation: u64,
+        iteration: usize,
+    },
+    SchedulerFinished {
+        generation: u64,
+        iteration: usize,
+        result: Result<SavedRun, String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -210,6 +261,8 @@ enum Action {
     Send(String),
     Connect(usize),
     Disconnect(usize),
+    SchedulerToggle,
+    SchedulerRunNow,
 }
 
 pub struct App {
@@ -237,6 +290,19 @@ pub struct App {
     pub mcp_focus: McpFocus,
     mcp_form: Option<McpForm>,
     pub mcp_delete_confirm: bool,
+    pub scheduler: SchedulerState,
+    pub scheduler_task: String,
+    pub scheduler_interval: String,
+    pub scheduler_focus: SchedulerFocus,
+    pub scheduler_editing: bool,
+    pub scheduler_busy: bool,
+    pub scheduler_scroll: u16,
+    pub scheduler_button_area: Rect,
+    pub scheduler_task_area: Rect,
+    pub scheduler_interval_area: Rect,
+    pub scheduler_generation: u64,
+    scheduler_job_generation: Option<u64>,
+    scheduler_stop: Option<Arc<AtomicBool>>,
     pub should_quit: bool,
 }
 
@@ -268,6 +334,19 @@ impl App {
             mcp_focus: McpFocus::List,
             mcp_form: None,
             mcp_delete_confirm: false,
+            scheduler: SchedulerState::default(),
+            scheduler_task: String::new(),
+            scheduler_interval: scheduler::DEFAULT_INTERVAL_MINUTES.to_string(),
+            scheduler_focus: SchedulerFocus::Task,
+            scheduler_editing: false,
+            scheduler_busy: false,
+            scheduler_scroll: 0,
+            scheduler_button_area: Rect::default(),
+            scheduler_task_area: Rect::default(),
+            scheduler_interval_area: Rect::default(),
+            scheduler_generation: 0,
+            scheduler_job_generation: None,
+            scheduler_stop: None,
             should_quit: false,
         }
     }
@@ -346,6 +425,46 @@ impl App {
         }
     }
 
+    /// Проверяет поля планировщика и возвращает снимок настроек.
+    pub fn scheduler_snapshot(&self) -> Result<(u64, String), String> {
+        let interval = SchedulerState::parse_interval(&self.scheduler_interval)?;
+        let task = self.scheduler_task.trim().to_string();
+        if task.is_empty() {
+            return Err("введите фоновую задачу".into());
+        }
+        Ok((interval, task))
+    }
+
+    /// Запускает планировщик и возвращает флаг остановки для фонового потока.
+    pub fn start_scheduler(&mut self) -> Result<Arc<AtomicBool>, String> {
+        let (interval, task) = self.scheduler_snapshot()?;
+        self.scheduler.start(interval, task, Local::now())?;
+        self.scheduler_interval = interval.to_string();
+        self.scheduler_generation = self.scheduler_generation.wrapping_add(1);
+        self.scheduler_scroll = 0;
+        let stop = Arc::new(AtomicBool::new(false));
+        self.scheduler_stop = Some(stop.clone());
+        Ok(stop)
+    }
+
+    /// Останавливает таймер. Уже начатый запрос к модели доработает сам,
+    /// но новые тики игнорируются.
+    pub fn stop_scheduler(&mut self) {
+        if let Some(stop) = self.scheduler_stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        self.scheduler_generation = self.scheduler_generation.wrapping_add(1);
+        self.scheduler.stop();
+    }
+
+    fn scheduler_clear_journal(&mut self) {
+        self.scheduler.last_result = None;
+        self.scheduler.last_error = None;
+        self.scheduler.last_file = None;
+        self.scheduler_scroll = 0;
+        self.status = "результаты планировщика очищены".into();
+    }
+
     pub fn selected_exchange(&self) -> Option<&Exchange> {
         self.exchanges.get(self.api_selection)
     }
@@ -371,6 +490,7 @@ impl App {
                 self.mcp_delete_confirm = false;
                 self.status = "MCP-вкладка".into();
             }
+            Tab::Scheduler => self.scheduler_clear_journal(),
         }
     }
 }
@@ -432,66 +552,13 @@ fn event_loop(
             .map_err(|error| error.to_string())?;
 
         if event::poll(Duration::from_millis(50)).map_err(|error| error.to_string())? {
-            match event::read().map_err(|error| error.to_string())? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => match handle_key(app, key) {
-                    Action::Quit => {
-                        app.should_quit = true;
-                    }
-                    Action::Send(text) => {
-                        if let Some(key) = &api_key {
-                            let history = app.history.clone();
-                            let settings = app.settings.clone();
-                            let catalog = app.catalog.clone();
-                            let key = key.clone();
-                            let tx = tx.clone();
-                            app.begin_chat(text.clone());
-                            std::thread::spawn(move || {
-                                run_chat(settings, catalog, key, history, text, tx);
-                            });
-                        } else {
-                            app.banner = Some((
-                                "API-ключ не задан: экспортируйте DEEPSEEK_API_KEY".into(),
-                                true,
-                            ));
-                        }
-                    }
-                    Action::Connect(index) => {
-                        if let Some(entry) = app.servers.entry_mut(index) {
-                            entry.connecting = true;
-                            entry.error = None;
-                            let label = entry.config.label.clone();
-                            let config = entry.config.clone();
-                            app.status = format!("подключение MCP «{label}»…");
-                            let tx = tx.clone();
-                            std::thread::spawn(move || {
-                                let result = McpClient::connect(config.to_mcp_config())
-                                    .map(Arc::new)
-                                    .map_err(|error| error.to_string());
-                                let _ = tx.send(AppEvent::ServerConnected { label, result });
-                            });
-                        }
-                    }
-                    Action::Disconnect(index) => {
-                        if let Some(entry) = app.servers.entry_mut(index) {
-                            entry.config.auto_connect = false;
-                            let label = entry.config.label.clone();
-                            app.servers.disconnect(index);
-                            app.rebuild_catalog();
-                            app.status = format!("MCP «{label}» отключён");
-                            if let Err(error) = app.servers.save() {
-                                app.banner = Some((
-                                    format!("MCP отключён, но выбор не сохранён: {error}"),
-                                    true,
-                                ));
-                            }
-                        }
-                    }
-                    Action::None => {}
-                },
-                Event::Mouse(mouse) => handle_mouse(app, mouse.kind),
-                Event::Resize(_, _) => {}
-                _ => {}
-            }
+            let action = match event::read().map_err(|error| error.to_string())? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => handle_key(app, key),
+                Event::Mouse(mouse) => handle_mouse(app, mouse),
+                Event::Resize(_, _) => Action::None,
+                _ => Action::None,
+            };
+            apply_action(app, action, tx, api_key.as_ref());
         }
 
         while let Ok(event) = rx.try_recv() {
@@ -558,15 +625,362 @@ fn event_loop(
                         truncate(&preview, 110)
                     );
                 }
+                AppEvent::SchedulerTick {
+                    generation,
+                    iteration,
+                } => {
+                    handle_scheduler_tick(app, tx, api_key.as_ref(), generation, iteration);
+                }
+                AppEvent::SchedulerFinished {
+                    generation,
+                    iteration,
+                    result,
+                } => {
+                    handle_scheduler_finished(app, generation, iteration, result);
+                }
                 AppEvent::Finished(Ok(result)) => app.finish_chat(result),
                 AppEvent::Finished(Err(error)) => app.fail_chat(error),
             }
         }
 
         if app.should_quit {
+            app.stop_scheduler();
             return Ok(());
         }
     }
+}
+
+/// Выполняет действие, которое вернули клавиатура или мышь.
+fn apply_action(app: &mut App, action: Action, tx: &Sender<AppEvent>, api_key: Option<&String>) {
+    match action {
+        Action::Quit => app.should_quit = true,
+        Action::Send(text) => {
+            if let Some(key) = api_key {
+                let history = app.history.clone();
+                let settings = app.settings.clone();
+                let catalog = app.catalog.clone();
+                let key = key.clone();
+                let tx = tx.clone();
+                app.begin_chat(text.clone());
+                std::thread::spawn(move || {
+                    run_chat(settings, catalog, key, history, text, tx);
+                });
+            } else {
+                app.banner = Some((
+                    "API-ключ не задан: экспортируйте DEEPSEEK_API_KEY".into(),
+                    true,
+                ));
+            }
+        }
+        Action::Connect(index) => {
+            if let Some(entry) = app.servers.entry_mut(index) {
+                entry.connecting = true;
+                entry.error = None;
+                let label = entry.config.label.clone();
+                let config = entry.config.clone();
+                app.status = format!("подключение MCP «{label}»…");
+                let tx = tx.clone();
+                std::thread::spawn(move || {
+                    let result = McpClient::connect(config.to_mcp_config())
+                        .map(Arc::new)
+                        .map_err(|error| error.to_string());
+                    let _ = tx.send(AppEvent::ServerConnected { label, result });
+                });
+            }
+        }
+        Action::Disconnect(index) => {
+            if let Some(entry) = app.servers.entry_mut(index) {
+                entry.config.auto_connect = false;
+                let label = entry.config.label.clone();
+                app.servers.disconnect(index);
+                app.rebuild_catalog();
+                app.status = format!("MCP «{label}» отключён");
+                if let Err(error) = app.servers.save() {
+                    app.banner =
+                        Some((format!("MCP отключён, но выбор не сохранён: {error}"), true));
+                }
+            }
+        }
+        Action::SchedulerToggle => toggle_scheduler(app, tx, api_key),
+        Action::SchedulerRunNow => run_scheduler_now(app, tx, api_key),
+        Action::None => {}
+    }
+}
+
+fn toggle_scheduler(app: &mut App, tx: &Sender<AppEvent>, api_key: Option<&String>) {
+    if app.scheduler.running {
+        app.stop_scheduler();
+        app.status = "планировщик остановлен".into();
+        app.banner = None;
+        return;
+    }
+    if api_key.is_none() {
+        app.banner = Some((
+            "планировщик не запущен: нет API-ключа (DEEPSEEK_API_KEY)".into(),
+            true,
+        ));
+        return;
+    }
+    match app.start_scheduler() {
+        Ok(stop) => {
+            let generation = app.scheduler_generation;
+            spawn_scheduler_ticker(tx.clone(), stop, app.scheduler.period(), generation);
+            app.status = format!(
+                "планировщик запущен · каждые {} мин · первый запуск сразу",
+                app.scheduler.interval_minutes
+            );
+            app.banner = Some((
+                format!(
+                    "планировщик запущен: задача будет выполняться каждые {} мин",
+                    app.scheduler.interval_minutes
+                ),
+                false,
+            ));
+        }
+        Err(error) => {
+            app.banner = Some((format!("планировщик не запущен: {error}"), true));
+        }
+    }
+}
+
+fn run_scheduler_now(app: &mut App, tx: &Sender<AppEvent>, api_key: Option<&String>) {
+    let Some(key) = api_key else {
+        app.banner = Some(("нет API-ключа для запуска задачи".into(), true));
+        return;
+    };
+    let (interval, task) = match app.scheduler_snapshot() {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            app.banner = Some((format!("задача не запущена: {error}"), true));
+            return;
+        }
+    };
+    if app.scheduler_busy || app.scheduler_job_generation.is_some() {
+        app.banner = Some(("предыдущая фоновая задача ещё выполняется".into(), true));
+        return;
+    }
+    let generation = app.scheduler_generation;
+    let now = Local::now();
+    let iteration = app.scheduler.iteration + 1;
+    app.scheduler.run_started(iteration, now);
+    app.scheduler_busy = true;
+    app.scheduler_job_generation = Some(generation);
+    app.scheduler_scroll = 0;
+    app.status = format!("планировщик: ручной запуск #{iteration}");
+    launch_scheduler_job(
+        app.settings.clone(),
+        app.catalog.clone(),
+        key.clone(),
+        task,
+        interval,
+        iteration,
+        generation,
+        now,
+        tx.clone(),
+    );
+}
+
+/// Обрабатывает тик фонового таймера. Устаревшие тики (после остановки или
+/// перезапуска) игнорируются по номеру поколения.
+fn handle_scheduler_tick(
+    app: &mut App,
+    tx: &Sender<AppEvent>,
+    api_key: Option<&String>,
+    generation: u64,
+    iteration: usize,
+) {
+    if generation != app.scheduler_generation || !app.scheduler.running {
+        return;
+    }
+    let now = Local::now();
+    if !app.scheduler.tick(iteration, now) {
+        return;
+    }
+    if app.scheduler_busy {
+        app.scheduler.mark_skipped();
+        app.status = format!("планировщик: тик #{iteration} пропущен — предыдущая задача ещё идёт");
+        return;
+    }
+    let Some(key) = api_key else {
+        app.stop_scheduler();
+        app.banner = Some((
+            "планировщик остановлен: нет API-ключа (DEEPSEEK_API_KEY)".into(),
+            true,
+        ));
+        return;
+    };
+    let task = app.scheduler.task.clone();
+    let interval = app.scheduler.interval_minutes;
+    app.scheduler.run_started(iteration, now);
+    app.scheduler_busy = true;
+    app.scheduler_job_generation = Some(generation);
+    app.scheduler_scroll = 0;
+    app.status = format!("планировщик: запуск #{iteration}");
+    launch_scheduler_job(
+        app.settings.clone(),
+        app.catalog.clone(),
+        key.clone(),
+        task,
+        interval,
+        iteration,
+        generation,
+        now,
+        tx.clone(),
+    );
+}
+
+fn handle_scheduler_finished(
+    app: &mut App,
+    generation: u64,
+    iteration: usize,
+    result: Result<SavedRun, String>,
+) {
+    let current = app.scheduler_job_generation == Some(generation);
+    if current {
+        app.scheduler_busy = false;
+        app.scheduler_job_generation = None;
+    }
+    match result {
+        Ok(saved) => {
+            if current {
+                app.scheduler
+                    .finish_ok(saved.path.clone(), saved.text.clone());
+                app.status = format!(
+                    "планировщик: запуск #{iteration} сохранён · {} шаг(ов) · {} токенов",
+                    saved.steps, saved.total_tokens
+                );
+                app.banner = Some((
+                    format!(
+                        "фоновая задача #{iteration} сохранена: {}",
+                        saved.path.display()
+                    ),
+                    false,
+                ));
+            }
+        }
+        Err(error) => {
+            if current {
+                app.scheduler.finish_err(error.clone());
+                app.status = format!("планировщик: ошибка запуска #{iteration}");
+                app.banner = Some((format!("фоновая задача #{iteration}: {error}"), true));
+            }
+        }
+    }
+}
+
+/// Фоновый таймер: первый тик сразу, затем раз в `interval`. Проверка флага
+/// остановки идёт мелкими шагами, чтобы остановка была быстрой.
+fn spawn_scheduler_ticker(
+    tx: Sender<AppEvent>,
+    stop: Arc<AtomicBool>,
+    interval: Duration,
+    generation: u64,
+) {
+    std::thread::spawn(move || {
+        let mut iteration = 0usize;
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            iteration += 1;
+            if tx
+                .send(AppEvent::SchedulerTick {
+                    generation,
+                    iteration,
+                })
+                .is_err()
+            {
+                break;
+            }
+            let mut waited = Duration::ZERO;
+            while waited < interval {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                let step = (interval - waited).min(Duration::from_millis(200));
+                std::thread::sleep(step);
+                waited += step;
+            }
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn launch_scheduler_job(
+    settings: Settings,
+    catalog: ToolCatalog,
+    api_key: String,
+    task: String,
+    interval_minutes: u64,
+    iteration: usize,
+    generation: u64,
+    started_at: chrono::DateTime<Local>,
+    tx: Sender<AppEvent>,
+) {
+    std::thread::spawn(move || {
+        run_scheduler_job(
+            settings,
+            catalog,
+            api_key,
+            task,
+            interval_minutes,
+            iteration,
+            generation,
+            started_at,
+            tx,
+        );
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_scheduler_job(
+    settings: Settings,
+    catalog: ToolCatalog,
+    api_key: String,
+    task: String,
+    interval_minutes: u64,
+    iteration: usize,
+    generation: u64,
+    started_at: chrono::DateTime<Local>,
+    tx: Sender<AppEvent>,
+) {
+    let client = match ReqwestClient::new(&settings.base_url, Some(api_key)) {
+        Ok(client) => client,
+        Err(error) => {
+            let _ = tx.send(AppEvent::SchedulerFinished {
+                generation,
+                iteration,
+                result: Err(error.to_string()),
+            });
+            return;
+        }
+    };
+    let agent = Agent {
+        settings: &settings,
+        client: &client,
+        catalog: &catalog,
+    };
+    let result = agent
+        .run(&[], &task, &mut |event| {
+            let _ = tx.send(AppEvent::Agent(event));
+        })
+        .map_err(|error| error.to_string())
+        .and_then(|turn| {
+            scheduler::write_result(
+                &scheduler::results_dir(),
+                started_at,
+                interval_minutes,
+                &settings.model,
+                &task,
+                &turn,
+            )
+            .map_err(|error| error.to_string())
+        });
+    let _ = tx.send(AppEvent::SchedulerFinished {
+        generation,
+        iteration,
+        result,
+    });
 }
 
 fn run_chat(
@@ -625,12 +1039,16 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         }
         return Action::None;
     }
+    if app.scheduler_editing && app.tab == Tab::Scheduler {
+        return handle_scheduler_edit_key(app, key);
+    }
 
     match key.code {
         KeyCode::Char('q') => return Action::Quit,
         KeyCode::Char('1') => app.tab = Tab::Chat,
         KeyCode::Char('2') => app.tab = Tab::Api,
         KeyCode::Char('3') => app.tab = Tab::Mcp,
+        KeyCode::Char('4') => app.tab = Tab::Scheduler,
         _ => match app.tab {
             Tab::Chat => match key.code {
                 KeyCode::Tab => app.tab = Tab::Api,
@@ -700,17 +1118,125 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                 _ => {}
             },
             Tab::Mcp => return handle_mcp_key(app, key),
+            Tab::Scheduler => return handle_scheduler_key(app, key),
         },
     }
     Action::None
 }
 
-/// Колесо мыши: прокручивает активную область текущей вкладки.
-fn handle_mouse(app: &mut App, kind: MouseEventKind) {
-    let (up, lines) = match kind {
+fn handle_scheduler_key(app: &mut App, key: KeyEvent) -> Action {
+    match key.code {
+        KeyCode::Tab => {
+            app.scheduler_focus = app.scheduler_focus.next();
+            app.status = format!("планировщик · фокус: {}", app.scheduler_focus.title());
+        }
+        KeyCode::BackTab => {
+            app.scheduler_focus = app.scheduler_focus.previous();
+            app.status = format!("планировщик · фокус: {}", app.scheduler_focus.title());
+        }
+        KeyCode::Enter => match app.scheduler_focus {
+            SchedulerFocus::Button => return Action::SchedulerToggle,
+            SchedulerFocus::Task | SchedulerFocus::Interval => {
+                app.scheduler_editing = true;
+                app.status = format!("ввод: {}", app.scheduler_focus.title());
+            }
+        },
+        KeyCode::Char('s') | KeyCode::Char(' ') => return Action::SchedulerToggle,
+        KeyCode::Char('r') => return Action::SchedulerRunNow,
+        KeyCode::Char('c') => app.clear(),
+        KeyCode::Up => app.scheduler_scroll = app.scheduler_scroll.saturating_sub(1),
+        KeyCode::Down => app.scheduler_scroll = app.scheduler_scroll.saturating_add(1),
+        KeyCode::PageUp => app.scheduler_scroll = app.scheduler_scroll.saturating_sub(12),
+        KeyCode::PageDown => app.scheduler_scroll = app.scheduler_scroll.saturating_add(12),
+        KeyCode::Home => app.scheduler_scroll = 0,
+        KeyCode::End => app.scheduler_scroll = u16::MAX,
+        KeyCode::Esc => {
+            app.scheduler_editing = false;
+            app.scheduler_focus = SchedulerFocus::Task;
+            app.status = "фокус: задача".into();
+        }
+        _ => {}
+    }
+    Action::None
+}
+
+/// Ввод в поле задачи или интервала. Enter/Tab завершают редактирование,
+/// Esc возвращает управление вкладке.
+fn handle_scheduler_edit_key(app: &mut App, key: KeyEvent) -> Action {
+    match key.code {
+        KeyCode::Esc => {
+            app.scheduler_editing = false;
+            app.status = "планировщик: ввод завершён".into();
+        }
+        KeyCode::Enter => {
+            app.scheduler_editing = false;
+            if app.scheduler_focus == SchedulerFocus::Interval
+                && let Ok(minutes) = SchedulerState::parse_interval(&app.scheduler_interval)
+            {
+                app.scheduler_interval = minutes.to_string();
+            }
+            app.status = "планировщик: ввод завершён".into();
+        }
+        KeyCode::Tab | KeyCode::BackTab => {
+            app.scheduler_editing = false;
+            app.scheduler_focus = if key.code == KeyCode::Tab {
+                app.scheduler_focus.next()
+            } else {
+                app.scheduler_focus.previous()
+            };
+            app.status = format!("планировщик · фокус: {}", app.scheduler_focus.title());
+        }
+        KeyCode::Backspace => match app.scheduler_focus {
+            SchedulerFocus::Task => {
+                app.scheduler_task.pop();
+            }
+            SchedulerFocus::Interval => {
+                app.scheduler_interval.pop();
+            }
+            SchedulerFocus::Button => {}
+        },
+        KeyCode::Char(ch) => match app.scheduler_focus {
+            SchedulerFocus::Task if app.scheduler_task.chars().count() < 2000 => {
+                app.scheduler_task.push(ch);
+            }
+            SchedulerFocus::Interval
+                if ch.is_ascii_digit() && app.scheduler_interval.chars().count() < 4 =>
+            {
+                app.scheduler_interval.push(ch);
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+    Action::None
+}
+
+/// Мышь: кнопка планировщика реагирует на клик, колесо прокручивает
+/// активную область текущей вкладки.
+fn handle_mouse(app: &mut App, mouse: MouseEvent) -> Action {
+    if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+        if app.tab == Tab::Scheduler {
+            let position = Position::new(mouse.column, mouse.row);
+            if app.scheduler_button_area.contains(position) {
+                return Action::SchedulerToggle;
+            }
+            if app.scheduler_task_area.contains(position) {
+                app.scheduler_focus = SchedulerFocus::Task;
+                app.scheduler_editing = true;
+                return Action::None;
+            }
+            if app.scheduler_interval_area.contains(position) {
+                app.scheduler_focus = SchedulerFocus::Interval;
+                app.scheduler_editing = true;
+                return Action::None;
+            }
+        }
+        return Action::None;
+    }
+    let (up, lines) = match mouse.kind {
         MouseEventKind::ScrollUp => (true, 3u16),
         MouseEventKind::ScrollDown => (false, 3u16),
-        _ => return,
+        _ => return Action::None,
     };
     match app.tab {
         Tab::Chat => {
@@ -732,7 +1258,15 @@ fn handle_mouse(app: &mut App, kind: MouseEventKind) {
             let delta = lines as i32;
             app.scroll_mcp_detail(if up { -delta } else { delta });
         }
+        Tab::Scheduler => {
+            app.scheduler_scroll = if up {
+                app.scheduler_scroll.saturating_sub(lines)
+            } else {
+                app.scheduler_scroll.saturating_add(lines)
+            };
+        }
     }
+    Action::None
 }
 
 fn handle_mcp_key(app: &mut App, key: KeyEvent) -> Action {
@@ -909,6 +1443,7 @@ fn draw(frame: &mut ratatui::Frame, app: &mut App) {
         Tab::Chat => draw_chat(frame, chunks[2], app),
         Tab::Api => draw_api(frame, chunks[2], app),
         Tab::Mcp => draw_mcp(frame, chunks[2], app),
+        Tab::Scheduler => draw_scheduler(frame, chunks[2], app),
     }
     draw_input(frame, chunks[3], app);
     draw_footer(frame, chunks[4], app);
@@ -929,9 +1464,14 @@ fn draw_header(frame: &mut ratatui::Frame, area: Rect, app: &App) {
         )
     };
     let busy = if app.busy { " · [busy]" } else { "" };
+    let scheduler = if app.scheduler.running {
+        format!(" · планировщик {} мин", app.scheduler.interval_minutes)
+    } else {
+        String::new()
+    };
     let text = format!(
-        " lab16 · {} · {} · {}{}",
-        app.settings.model, mcp, app.status, busy
+        " lab16 · {} · {} · {}{}{}",
+        app.settings.model, mcp, app.status, scheduler, busy
     );
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(text, accent()))),
@@ -957,7 +1497,7 @@ fn draw_tabs(frame: &mut ratatui::Frame, area: Rect, app: &App) {
         spans.push(Span::raw(" "));
     }
     spans.push(Span::styled(
-        "  · чат, журнал API и MCP-серверы",
+        "  · чат, журнал API, MCP-серверы и планировщик",
         Style::default().fg(Color::DarkGray),
     ));
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -1065,6 +1605,10 @@ fn draw_input(frame: &mut ratatui::Frame, area: Rect, app: &App) {
             Tab::Mcp => (
                 " MCP-серверы ",
                 "Enter — подключить/отключить · a — добавить · d — удалить · Tab — фокус и прокрутка",
+            ),
+            Tab::Scheduler => (
+                " Планировщик ",
+                "Tab — поле · Enter — редактировать/запустить · s — старт/стоп · r — запустить сейчас",
             ),
             Tab::Chat => unreachable!(),
         };
@@ -1596,6 +2140,248 @@ fn pane_border_style(focused: bool) -> Style {
     }
 }
 
+fn draw_scheduler(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(10),
+            Constraint::Length(3),
+            Constraint::Length(5),
+            Constraint::Min(4),
+        ])
+        .split(area);
+    draw_scheduler_status(frame, chunks[0], app);
+    draw_scheduler_task(frame, chunks[1], app);
+    draw_scheduler_controls(frame, chunks[2], app);
+    draw_scheduler_result(frame, chunks[3], app);
+}
+
+fn draw_scheduler_status(frame: &mut ratatui::Frame, area: Rect, app: &App) {
+    let now = Local::now();
+    let (state_color, state_text) = if app.scheduler.running {
+        (Color::Green, "работает")
+    } else {
+        (Color::Gray, "остановлен")
+    };
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled("состояние: ", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                state_text,
+                Style::default()
+                    .fg(state_color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(format!(
+            "интервал: {} мин · запусков: {} · тиков: {} · пропущено: {}",
+            app.scheduler.interval_minutes,
+            app.scheduler.runs,
+            app.scheduler.iteration,
+            app.scheduler.skipped
+        )),
+    ];
+    if app.scheduler.running {
+        if let Some(seconds) = app.scheduler.seconds_until_next(now) {
+            let next = app
+                .scheduler
+                .next_run_at
+                .map(|next| next.format("%H:%M:%S").to_string())
+                .unwrap_or_else(|| "—".into());
+            lines.push(Line::from(format!(
+                "следующий запуск: через {} · в {next}",
+                format_countdown(seconds)
+            )));
+        }
+    } else {
+        lines.push(Line::from(Span::styled(
+            "s или кнопка «Запустить» — начать · интервал по умолчанию 1 мин",
+            Style::default().fg(Color::DarkGray),
+        )));
+    }
+    if app.scheduler_busy {
+        lines.push(Line::from(Span::styled(
+            "выполняется запрос к модели…",
+            Style::default().fg(Color::Yellow),
+        )));
+    }
+    if let Some(started) = &app.scheduler.last_started_at {
+        lines.push(Line::from(format!(
+            "последний запуск: {}",
+            started.format("%Y-%m-%d %H:%M:%S")
+        )));
+    }
+    if let Some(path) = &app.scheduler.last_file {
+        lines.push(Line::from(Span::styled(
+            format!("файл: {}", path.display()),
+            Style::default().fg(Color::Green),
+        )));
+    }
+    if let Some(error) = &app.scheduler.last_error {
+        lines.push(Line::from(Span::styled(
+            format!("ошибка: {error}"),
+            Style::default().fg(Color::Red),
+        )));
+    }
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Планировщик ");
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false }),
+        area,
+    );
+}
+
+fn draw_scheduler_task(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
+    let focused = app.scheduler_focus == SchedulerFocus::Task;
+    let title = if app.scheduler_editing && focused {
+        " Фоновая задача · ввод · Enter завершить · Esc выйти "
+    } else {
+        " Фоновая задача "
+    };
+    let line = if app.scheduler_task.is_empty() {
+        Line::from(Span::styled(
+            "> например: собирай новости по экономике в мире",
+            Style::default().fg(Color::DarkGray),
+        ))
+    } else {
+        Line::from(vec![
+            Span::styled("> ", accent()),
+            Span::raw(app.scheduler_task.clone()),
+        ])
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(title)
+        .border_style(pane_border_style(focused));
+    frame.render_widget(Paragraph::new(line).block(block), area);
+    app.scheduler_task_area = area;
+    if focused && app.scheduler_editing {
+        set_input_cursor(frame, area, app.scheduler_task.chars().count());
+    }
+}
+
+fn draw_scheduler_controls(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
+    let chunks = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(38),
+            Constraint::Percentage(28),
+            Constraint::Percentage(34),
+        ])
+        .split(area);
+
+    let interval_focused = app.scheduler_focus == SchedulerFocus::Interval;
+    let interval_block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Интервал (мин) ")
+        .border_style(pane_border_style(interval_focused));
+    let interval_line = Line::from(vec![
+        Span::styled("> ", accent()),
+        Span::raw(app.scheduler_interval.clone()),
+        Span::styled(" мин", Style::default().fg(Color::DarkGray)),
+    ]);
+    frame.render_widget(
+        Paragraph::new(interval_line).block(interval_block),
+        chunks[0],
+    );
+    app.scheduler_interval_area = chunks[0];
+    if interval_focused && app.scheduler_editing {
+        set_input_cursor(frame, chunks[0], app.scheduler_interval.chars().count());
+    }
+
+    app.scheduler_button_area = chunks[1];
+    let (label, color) = if app.scheduler.running {
+        ("■ Остановить", Color::Red)
+    } else {
+        ("▶ Запустить", Color::Green)
+    };
+    let button = Paragraph::new(Line::from(Span::styled(
+        format!("[ {label} ]"),
+        Style::default().fg(color).add_modifier(Modifier::BOLD),
+    )))
+    .alignment(ratatui::layout::Alignment::Center)
+    .block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(" Кнопка ")
+            .border_style(pane_border_style(
+                app.scheduler_focus == SchedulerFocus::Button,
+            )),
+    );
+    frame.render_widget(button, chunks[1]);
+
+    let hints = vec![
+        Line::from(Span::styled(
+            "Tab — поле · Enter — редактировать",
+            Style::default().fg(Color::Gray),
+        )),
+        Line::from(Span::styled(
+            "s — старт/стоп · r — запустить сейчас",
+            Style::default().fg(Color::Gray),
+        )),
+        Line::from(Span::styled(
+            "первый запуск — сразу после старта",
+            Style::default().fg(Color::DarkGray),
+        )),
+    ];
+    frame.render_widget(
+        Paragraph::new(hints).block(Block::default().borders(Borders::ALL).title(" Подсказки ")),
+        chunks[2],
+    );
+}
+
+fn draw_scheduler_result(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    match &app.scheduler.last_result {
+        Some(text) if !text.trim().is_empty() => push_text(&mut lines, text, 1),
+        Some(_) => lines.push(Line::from(Span::styled(
+            "Модель вернула пустой ответ.",
+            Style::default().fg(Color::Gray),
+        ))),
+        None => {
+            lines.push(Line::from(Span::styled(
+                "Здесь появится последний ответ фоновой задачи.",
+                Style::default().fg(Color::Gray),
+            )));
+            lines.push(Line::from(Span::styled(
+                "Каждый запуск также пишется в scheduler-results/.",
+                Style::default().fg(Color::DarkGray),
+            )));
+        }
+    }
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Последний результат ");
+    let paragraph = Paragraph::new(lines)
+        .block(block)
+        .wrap(Wrap { trim: false });
+    let inner_height = area.height.saturating_sub(2) as usize;
+    let total = paragraph.line_count(area.width.saturating_sub(2));
+    let max_scroll = total.saturating_sub(inner_height);
+    let scroll = if app.scheduler_scroll == u16::MAX {
+        max_scroll
+    } else {
+        (app.scheduler_scroll as usize).min(max_scroll)
+    };
+    app.scheduler_scroll = scroll.min(u16::MAX as usize) as u16;
+    frame.render_widget(paragraph.scroll((app.scheduler_scroll, 0)), area);
+}
+
+fn set_input_cursor(frame: &mut ratatui::Frame, area: Rect, chars: usize) {
+    let inner_width = area.width.saturating_sub(2);
+    let used = 2u16.saturating_add(chars.min(u16::MAX as usize) as u16);
+    let x = area.x + 1 + used.min(inner_width.saturating_sub(1));
+    frame.set_cursor_position(Position::new(x, area.y + 1));
+}
+
+fn format_countdown(seconds: i64) -> String {
+    let total = seconds.max(0) as u64;
+    format!("{:02}:{:02}", total / 60, total % 60)
+}
+
 fn draw_mcp_form(frame: &mut ratatui::Frame, area: Rect, app: &App) {
     let Some(form) = &app.mcp_form else {
         return;
@@ -1696,6 +2482,12 @@ fn draw_footer(frame: &mut ratatui::Frame, area: Rect, app: &App) {
         Tab::Mcp => {
             "↑↓ выбор · Enter вкл/выкл · a добавить · d удалить · Tab фокус (список/инструменты/JSON)"
         }
+        Tab::Scheduler if app.scheduler_editing => {
+            "ввод текста · Enter завершить · Esc выйти · Tab сменить поле"
+        }
+        Tab::Scheduler => {
+            "Tab поле · Enter редактировать/запустить · s старт/стоп · r сейчас · 2 API"
+        }
     };
     let first = match &app.banner {
         Some((message, true)) => Line::from(Span::styled(
@@ -1713,8 +2505,10 @@ fn draw_footer(frame: &mut ratatui::Frame, area: Rect, app: &App) {
     };
     let second = if app.busy {
         " q/Ctrl+C выход · идёт запрос к модели"
+    } else if app.scheduler_busy {
+        " q выход · идёт фоновая задача · 1 Чат · 2 API · 3 MCP · 4 Планировщик"
     } else {
-        " q выход · 1 Чат · 2 API · 3 MCP"
+        " q выход · 1 Чат · 2 API · 3 MCP · 4 Планировщик"
     };
     frame.render_widget(
         Paragraph::new(vec![
@@ -1866,13 +2660,33 @@ mod tests {
         App::new(Settings::default(), ServerManager::empty())
     }
 
+    fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
     #[test]
-    fn three_tabs_exist() {
-        assert_eq!(Tab::ALL.len(), 3);
+    fn four_tabs_exist() {
+        assert_eq!(Tab::ALL.len(), 4);
         assert_eq!(Tab::Chat.number(), 1);
         assert_eq!(Tab::Api.number(), 2);
         assert_eq!(Tab::Mcp.number(), 3);
+        assert_eq!(Tab::Scheduler.number(), 4);
         assert_eq!(Tab::Mcp.title(), "MCP");
+        assert_eq!(Tab::Scheduler.title(), "Планировщик");
+    }
+
+    #[test]
+    fn scheduler_defaults_to_one_minute() {
+        let app = app();
+        assert_eq!(app.scheduler_interval, "1");
+        assert_eq!(app.scheduler.interval_minutes, 1);
+        assert!(!app.scheduler.running);
+        assert!(app.scheduler.next_run_at.is_none());
     }
 
     #[test]
@@ -1965,13 +2779,13 @@ mod tests {
         let mut app = app();
         app.tab = Tab::Mcp;
         assert_eq!(app.mcp_focus, McpFocus::List);
-        handle_mouse(&mut app, MouseEventKind::ScrollDown);
+        handle_mouse(&mut app, mouse(MouseEventKind::ScrollDown, 0, 0));
         assert_eq!(app.mcp_scroll, 3);
-        handle_mouse(&mut app, MouseEventKind::ScrollUp);
+        handle_mouse(&mut app, mouse(MouseEventKind::ScrollUp, 0, 0));
         assert_eq!(app.mcp_scroll, 0);
 
         app.mcp_focus = McpFocus::Config;
-        handle_mouse(&mut app, MouseEventKind::ScrollDown);
+        handle_mouse(&mut app, mouse(MouseEventKind::ScrollDown, 0, 0));
         assert_eq!(app.mcp_config_scroll, 3);
     }
 
@@ -2073,8 +2887,8 @@ mod tests {
     }
 
     #[test]
-    fn render_shows_three_tabs() {
-        let backend = TestBackend::new(100, 30);
+    fn render_shows_four_tabs() {
+        let backend = TestBackend::new(120, 30);
         let mut terminal = Terminal::new(backend).unwrap();
         let mut app = app();
         terminal
@@ -2090,6 +2904,7 @@ mod tests {
         assert!(text.contains("1 Чат"));
         assert!(text.contains("2 API"));
         assert!(text.contains("3 MCP"));
+        assert!(text.contains("4 Планировщик"));
         assert!(!text.contains("Память"));
         assert!(!text.contains("Настройки"));
     }
@@ -2190,5 +3005,183 @@ mod tests {
         assert!(text.contains("Тело запроса"));
         assert!(text.contains("deepseek-chat"));
         assert!(text.contains("calculate"));
+    }
+
+    #[test]
+    fn scheduler_tab_edits_task_interval_and_button() {
+        let mut app = app();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+        assert_eq!(handle_key(&mut app, key(KeyCode::Char('4'))), Action::None);
+        assert_eq!(app.tab, Tab::Scheduler);
+        assert_eq!(app.scheduler_focus, SchedulerFocus::Task);
+
+        assert_eq!(handle_key(&mut app, key(KeyCode::Enter)), Action::None);
+        assert!(app.scheduler_editing);
+        for ch in "собирай новости по экономике".chars() {
+            handle_key(&mut app, key(KeyCode::Char(ch)));
+        }
+        assert_eq!(handle_key(&mut app, key(KeyCode::Enter)), Action::None);
+        assert!(!app.scheduler_editing);
+        assert_eq!(app.scheduler_task, "собирай новости по экономике");
+
+        assert_eq!(handle_key(&mut app, key(KeyCode::Tab)), Action::None);
+        assert_eq!(app.scheduler_focus, SchedulerFocus::Interval);
+        assert_eq!(handle_key(&mut app, key(KeyCode::Enter)), Action::None);
+        assert_eq!(handle_key(&mut app, key(KeyCode::Backspace)), Action::None);
+        for ch in "5".chars() {
+            handle_key(&mut app, key(KeyCode::Char(ch)));
+        }
+        assert_eq!(handle_key(&mut app, key(KeyCode::Enter)), Action::None);
+        assert_eq!(app.scheduler_interval, "5");
+
+        assert_eq!(handle_key(&mut app, key(KeyCode::Tab)), Action::None);
+        assert_eq!(app.scheduler_focus, SchedulerFocus::Button);
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter)),
+            Action::SchedulerToggle
+        );
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Char('r'))),
+            Action::SchedulerRunNow
+        );
+    }
+
+    #[test]
+    fn scheduler_starts_and_stops_without_network() {
+        let mut app = app();
+        app.scheduler_task = "собирай новости по экономике".into();
+        app.scheduler_interval = "5".into();
+
+        let stop = app.start_scheduler().unwrap();
+        assert!(app.scheduler.running);
+        assert_eq!(app.scheduler.interval_minutes, 5);
+        assert_eq!(app.scheduler.task, "собирай новости по экономике");
+        assert!(app.scheduler.next_run_at.is_some());
+
+        app.stop_scheduler();
+        assert!(!app.scheduler.running);
+        assert!(app.scheduler.next_run_at.is_none());
+        assert!(stop.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn scheduler_rejects_invalid_configuration() {
+        let mut app = app();
+        app.scheduler_task = "задача".into();
+
+        app.scheduler_interval = "0".into();
+        assert!(app.start_scheduler().is_err());
+        app.scheduler_interval = "abc".into();
+        assert!(app.start_scheduler().is_err());
+        app.scheduler_interval = "1".into();
+        app.scheduler_task = "   ".into();
+        assert!(app.start_scheduler().is_err());
+        assert!(!app.scheduler.running);
+    }
+
+    #[test]
+    fn mouse_click_on_scheduler_button_returns_toggle() {
+        let backend = TestBackend::new(140, 40);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut app = app();
+        app.tab = Tab::Scheduler;
+        terminal
+            .draw(|frame| render_for_test(frame, &mut app))
+            .unwrap();
+        let area = app.scheduler_button_area;
+        assert!(area.width > 2 && area.height > 2);
+        assert_eq!(
+            handle_mouse(
+                &mut app,
+                mouse(
+                    MouseEventKind::Down(MouseButton::Left),
+                    area.x + 1,
+                    area.y + 1
+                )
+            ),
+            Action::SchedulerToggle
+        );
+        assert_eq!(
+            handle_mouse(&mut app, mouse(MouseEventKind::ScrollDown, 0, 0)),
+            Action::None
+        );
+        assert_eq!(app.scheduler_scroll, 3);
+    }
+
+    #[test]
+    fn scheduler_ticker_fires_and_stops() {
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        spawn_scheduler_ticker(tx, stop.clone(), Duration::from_millis(50), 7);
+
+        match rx.recv_timeout(Duration::from_secs(2)).expect("первый тик") {
+            AppEvent::SchedulerTick {
+                generation,
+                iteration,
+            } => {
+                assert_eq!(generation, 7);
+                assert_eq!(iteration, 1);
+            }
+            other => panic!("неожиданное событие: {other:?}"),
+        }
+        match rx.recv_timeout(Duration::from_secs(2)).expect("второй тик") {
+            AppEvent::SchedulerTick {
+                generation,
+                iteration,
+            } => {
+                assert_eq!(generation, 7);
+                assert_eq!(iteration, 2);
+            }
+            other => panic!("неожиданное событие: {other:?}"),
+        }
+
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(250));
+        while rx.try_recv().is_ok() {}
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn scheduler_tab_renders_configuration_and_result() {
+        let backend = TestBackend::new(140, 42);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut app = app();
+        app.tab = Tab::Scheduler;
+        app.scheduler_task = "собирай новости по экономике".into();
+        app.scheduler.last_result = Some("Экономика: главное за день.".into());
+        terminal
+            .draw(|frame| render_for_test(frame, &mut app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let text: String = buffer
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<Vec<_>>()
+            .join("");
+        assert!(text.contains("Планировщик"));
+        assert!(text.contains("Фоновая задача"));
+        assert!(text.contains("Интервал (мин)"));
+        assert!(text.contains("Запустить"));
+        assert!(text.contains("собирай новости по экономике"));
+        assert!(text.contains("Последний результат"));
+        assert!(text.contains("Экономика: главное за день."));
+
+        app.start_scheduler().unwrap();
+        terminal
+            .draw(|frame| render_for_test(frame, &mut app))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<Vec<_>>()
+            .join("");
+        assert!(text.contains("Остановить"));
+        assert!(text.contains("работает"));
     }
 }

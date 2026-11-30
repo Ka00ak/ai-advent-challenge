@@ -17,7 +17,7 @@ use crate::tui;
 #[command(
     name = "lab16",
     version,
-    about = "День 17: MCP-серверы и локальные инструменты Дня 6"
+    about = "День 18: планировщик фоновых задач, MCP-серверы и инструменты Дня 6"
 )]
 struct Cli {
     /// OpenAI-совместимый base URL (по умолчанию DeepSeek).
@@ -41,7 +41,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Интерактивный TUI: вкладки «1 Чат», «2 API» и «3 MCP».
+    /// Интерактивный TUI: вкладки «1 Чат», «2 API», «3 MCP» и «4 Планировщик».
     Tui,
     /// Один ход агента; печатает тело каждого запроса к модели.
     Chat {
