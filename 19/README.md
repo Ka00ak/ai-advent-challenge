@@ -617,6 +617,6 @@ cargo run -- mcp tools
 
 ## Result
 
-https://github.com/user-attachments/assets/d83a5d0f-cb3f-40dc-9f20-553aebddd9e7
+https://github.com/user-attachments/assets/d419a338-969a-4e62-be8a-1cd3701549ef
 
-https://github.com/user-attachments/assets/06feb28c-8543-4007-9e33-91817373e669
+https://github.com/user-attachments/assets/d1e30668-8ebd-48f4-9d98-a98f1fe5fcaf
