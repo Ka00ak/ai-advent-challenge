@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "servers": [
+    {
+      "label": "github",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-github"
+      ],
+      "env": {},
+      "auto_connect": true
+    },
+    {
+      "label": "news",
+      "command": "{exe}",
+      "args": [
+        "news-mcp"
+      ],
+      "env": {},
+      "auto_connect": true
+    },
+    {
+      "label": "results",
+      "command": "{exe}",
+      "args": [
+        "results-mcp"
+      ],
+      "env": {},
+      "auto_connect": true
+    }
+  ]
+}
