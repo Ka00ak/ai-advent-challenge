@@ -271,6 +271,17 @@ impl McpClient {
     }
 }
 
+impl std::fmt::Debug for McpClient {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("McpClient")
+            .field("config", &self.config)
+            .field("server", &self.server)
+            .field("tools", &self.tools)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Drop for McpClient {
     fn drop(&mut self) {
         if let Ok(mut guard) = self.service.lock()

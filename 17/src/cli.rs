@@ -7,18 +7,17 @@ use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 
 use crate::agent::{Agent, AgentEvent};
-use crate::catalog::ToolCatalog;
 use crate::llm::ReqwestClient;
 use crate::mcp::{McpClient, McpConfig};
+use crate::servers::{ServerManager, default_config_path};
 use crate::settings::{Settings, load_api_key};
-use crate::tools::LocalToolRegistry;
 use crate::tui;
 
 #[derive(Debug, Parser)]
 #[command(
     name = "lab16",
     version,
-    about = "День 16: GitHub MCP + локальные инструменты Дня 6"
+    about = "День 17: MCP-серверы и локальные инструменты Дня 6"
 )]
 struct Cli {
     /// OpenAI-совместимый base URL (по умолчанию DeepSeek).
@@ -42,7 +41,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Интерактивный TUI: вкладки «1 Чат» и «2 API».
+    /// Интерактивный TUI: вкладки «1 Чат», «2 API» и «3 MCP».
     Tui,
     /// Один ход агента; печатает тело каждого запроса к модели.
     Chat {
@@ -111,8 +110,8 @@ pub fn run() -> i32 {
 }
 
 fn run_tui(settings: Settings, no_mcp: bool, require_mcp: bool) -> i32 {
-    let (catalog, warning) = build_catalog(no_mcp);
-    if require_mcp && catalog.mcp().is_none() {
+    let (manager, warning) = build_manager(no_mcp);
+    if require_mcp && manager.connected_count() == 0 {
         eprintln!(
             "MCP не подключён: {}",
             warning.unwrap_or_else(|| "неизвестная ошибка".into())
@@ -122,7 +121,7 @@ fn run_tui(settings: Settings, no_mcp: bool, require_mcp: bool) -> i32 {
     if let Some(warning) = &warning {
         eprintln!("Предупреждение: {warning}");
     }
-    match tui::run(settings, catalog, warning) {
+    match tui::run(settings, manager, warning) {
         Ok(()) => 0,
         Err(error) => {
             eprintln!("Ошибка TUI: {error}");
@@ -140,8 +139,9 @@ fn run_chat(
     json_output: bool,
     hide_request: bool,
 ) -> i32 {
-    let (catalog, warning) = build_catalog(no_mcp);
-    if require_mcp && catalog.mcp().is_none() {
+    let (manager, warning) = build_manager(no_mcp);
+    let catalog = manager.catalog();
+    if require_mcp && catalog.mcp_clients().is_empty() {
         eprintln!(
             "MCP не подключён: {}",
             warning.unwrap_or_else(|| "неизвестная ошибка".into())
@@ -223,17 +223,27 @@ fn run_chat(
     match result {
         Ok(result) => {
             if json_output {
+                let mcp_servers: Vec<Value> = catalog
+                    .mcp_clients()
+                    .iter()
+                    .map(|client| {
+                        json!({
+                            "label": client.config().label,
+                            "command": client.config().command_line(),
+                            "server": client.server(),
+                            "tool_count": client.tools().len(),
+                            "tools": client.tools(),
+                        })
+                    })
+                    .collect();
                 let output = json!({
                     "final": result.final_text,
                     "steps": result.steps,
                     "usage": result.usage,
                     "history": result.history,
                     "exchanges": result.exchanges,
-                    "mcp": catalog.mcp().map(|client| json!({
-                        "server": client.server(),
-                        "tool_count": client.tools().len(),
-                        "tools": client.tools(),
-                    })),
+                    "mcp": mcp_servers.first().cloned(),
+                    "mcp_servers": mcp_servers,
                 });
                 match serde_json::to_string_pretty(&output) {
                     Ok(text) => println!("{text}"),
@@ -352,22 +362,22 @@ fn run_mcp(command: McpCommand) -> i32 {
     }
 }
 
-fn build_catalog(no_mcp: bool) -> (ToolCatalog, Option<String>) {
+/// Загружает реестр MCP-серверов и подключает записи с `auto_connect`.
+/// Ошибки не прерывают работу: они попадают в предупреждение.
+fn build_manager(no_mcp: bool) -> (ServerManager, Option<String>) {
     if no_mcp || McpConfig::disabled() {
-        return (ToolCatalog::local_only(), None);
+        return (ServerManager::empty(), None);
     }
-    match McpClient::connect(McpConfig::github()) {
-        Ok(client) => (
-            ToolCatalog::with_mcp(LocalToolRegistry::day6(), Arc::new(client)),
-            None,
-        ),
-        Err(error) => (
-            ToolCatalog::local_only(),
-            Some(format!(
-                "MCP не подключён ({error}); доступны только локальные инструменты"
-            )),
-        ),
+    let (mut manager, mut warning) = ServerManager::load(Some(default_config_path()));
+    let errors = manager.connect_auto();
+    if !errors.is_empty() {
+        let text = format!("не все MCP-серверы подключились: {}", errors.join("; "));
+        warning = Some(match warning {
+            Some(existing) => format!("{existing}; {text}"),
+            None => text,
+        });
     }
+    (manager, warning)
 }
 
 fn first_line(text: &str) -> String {

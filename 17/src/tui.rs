@@ -1,8 +1,10 @@
-//! TUI на ratatui: ровно две вкладки — «1 Чат» и «2 API».
+//! TUI на ratatui: три вкладки — «1 Чат», «2 API» и «3 MCP».
 //! В API-вкладке видно точное тело запроса к модели, включая схемы
-//! локальных инструментов и GitHub MCP.
+//! локальных инструментов и MCP-серверов. В MCP-вкладке серверы можно
+//! просматривать, подключать, добавлять и удалять.
 
 use std::io::stdout;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
@@ -16,27 +18,31 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 
 use crate::agent::{Agent, AgentEvent, TurnResult};
 use crate::catalog::ToolCatalog;
 use crate::domain::{ChatMessage, Exchange, Role};
 use crate::llm::ReqwestClient;
+use crate::mcp::McpClient;
+use crate::servers::{ServerConfig, ServerManager};
 use crate::settings::{Settings, load_api_key};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Chat,
     Api,
+    Mcp,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 2] = [Tab::Chat, Tab::Api];
+    pub const ALL: [Tab; 3] = [Tab::Chat, Tab::Api, Tab::Mcp];
 
     pub fn number(self) -> usize {
         match self {
             Tab::Chat => 1,
             Tab::Api => 2,
+            Tab::Mcp => 3,
         }
     }
 
@@ -44,6 +50,7 @@ impl Tab {
         match self {
             Tab::Chat => "Чат",
             Tab::Api => "API",
+            Tab::Mcp => "MCP",
         }
     }
 }
@@ -76,11 +83,87 @@ impl ApiSide {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum McpField {
+    Label,
+    Command,
+    Args,
+}
+
+impl McpField {
+    fn next(self) -> Self {
+        match self {
+            McpField::Label => McpField::Command,
+            McpField::Command => McpField::Args,
+            McpField::Args => McpField::Label,
+        }
+    }
+
+    fn previous(self) -> Self {
+        match self {
+            McpField::Label => McpField::Args,
+            McpField::Command => McpField::Label,
+            McpField::Args => McpField::Command,
+        }
+    }
+}
+
+/// Мини-форма добавления MCP-сервера. Аргументы вводятся одной строкой
+/// и разбиваются по пробелам.
+#[derive(Debug, Clone)]
+struct McpForm {
+    label: String,
+    command: String,
+    args: String,
+    field: McpField,
+}
+
+impl McpForm {
+    fn new() -> Self {
+        Self {
+            label: String::new(),
+            command: String::new(),
+            args: String::new(),
+            field: McpField::Label,
+        }
+    }
+
+    fn value_mut(&mut self, field: McpField) -> &mut String {
+        match field {
+            McpField::Label => &mut self.label,
+            McpField::Command => &mut self.command,
+            McpField::Args => &mut self.args,
+        }
+    }
+
+    fn value(&self, field: McpField) -> &str {
+        match field {
+            McpField::Label => &self.label,
+            McpField::Command => &self.command,
+            McpField::Args => &self.args,
+        }
+    }
+
+    fn to_config(&self) -> ServerConfig {
+        ServerConfig {
+            label: self.label.trim().to_string(),
+            command: self.command.trim().to_string(),
+            args: self.args.split_whitespace().map(str::to_string).collect(),
+            env: Default::default(),
+            auto_connect: false,
+        }
+    }
+}
+
 #[derive(Debug)]
 enum AppEvent {
     Started,
     Agent(AgentEvent),
     Finished(Result<TurnResult, String>),
+    ServerConnected {
+        label: String,
+        result: Result<Arc<McpClient>, String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,11 +171,14 @@ enum Action {
     None,
     Quit,
     Send(String),
+    Connect(usize),
+    Disconnect(usize),
 }
 
 pub struct App {
     pub settings: Settings,
     pub catalog: ToolCatalog,
+    pub servers: ServerManager,
     pub history: Vec<ChatMessage>,
     pub exchanges: Vec<Exchange>,
     pub tab: Tab,
@@ -108,14 +194,20 @@ pub struct App {
     pub api_focus: ApiFocus,
     pub api_side: ApiSide,
     pub api_scroll: u16,
+    pub mcp_selection: usize,
+    pub mcp_scroll: u16,
+    mcp_form: Option<McpForm>,
+    pub mcp_delete_confirm: bool,
     pub should_quit: bool,
 }
 
 impl App {
-    pub fn new(settings: Settings, catalog: ToolCatalog) -> Self {
+    pub fn new(settings: Settings, servers: ServerManager) -> Self {
+        let catalog = servers.catalog();
         Self {
             settings,
             catalog,
+            servers,
             history: Vec::new(),
             exchanges: Vec::new(),
             tab: Tab::Chat,
@@ -131,7 +223,24 @@ impl App {
             api_focus: ApiFocus::List,
             api_side: ApiSide::Request,
             api_scroll: 0,
+            mcp_selection: 0,
+            mcp_scroll: 0,
+            mcp_form: None,
+            mcp_delete_confirm: false,
             should_quit: false,
+        }
+    }
+
+    /// Пересобирает каталог после подключения/отключения сервера.
+    pub fn rebuild_catalog(&mut self) {
+        self.catalog = self.servers.catalog();
+    }
+
+    fn clamp_mcp_selection(&mut self) {
+        if self.servers.is_empty() {
+            self.mcp_selection = 0;
+        } else {
+            self.mcp_selection = self.mcp_selection.min(self.servers.len() - 1);
         }
     }
 
@@ -194,17 +303,22 @@ impl App {
                 self.api_scroll = 0;
                 self.status = "API-журнал очищен".into();
             }
+            Tab::Mcp => {
+                self.mcp_scroll = 0;
+                self.mcp_delete_confirm = false;
+                self.status = "MCP-вкладка".into();
+            }
         }
     }
 }
 
 pub fn run(
     settings: Settings,
-    catalog: ToolCatalog,
+    servers: ServerManager,
     warning: Option<String>,
 ) -> Result<(), String> {
     let api_key = load_api_key(None);
-    let mut app = App::new(settings, catalog);
+    let mut app = App::new(settings, servers);
     if let Some(warning) = warning {
         app.banner = Some((warning, true));
     }
@@ -274,6 +388,37 @@ fn event_loop(
                             ));
                         }
                     }
+                    Action::Connect(index) => {
+                        if let Some(entry) = app.servers.entry_mut(index) {
+                            entry.connecting = true;
+                            entry.error = None;
+                            let label = entry.config.label.clone();
+                            let config = entry.config.clone();
+                            app.status = format!("подключение MCP «{label}»…");
+                            let tx = tx.clone();
+                            std::thread::spawn(move || {
+                                let result = McpClient::connect(config.to_mcp_config())
+                                    .map(Arc::new)
+                                    .map_err(|error| error.to_string());
+                                let _ = tx.send(AppEvent::ServerConnected { label, result });
+                            });
+                        }
+                    }
+                    Action::Disconnect(index) => {
+                        if let Some(entry) = app.servers.entry_mut(index) {
+                            entry.config.auto_connect = false;
+                            let label = entry.config.label.clone();
+                            app.servers.disconnect(index);
+                            app.rebuild_catalog();
+                            app.status = format!("MCP «{label}» отключён");
+                            if let Err(error) = app.servers.save() {
+                                app.banner = Some((
+                                    format!("MCP отключён, но выбор не сохранён: {error}"),
+                                    true,
+                                ));
+                            }
+                        }
+                    }
                     Action::None => {}
                 },
                 Event::Resize(_, _) => {}
@@ -284,6 +429,33 @@ fn event_loop(
         while let Ok(event) = rx.try_recv() {
             match event {
                 AppEvent::Started => {}
+                AppEvent::ServerConnected { label, result } => {
+                    let ok = result.is_ok();
+                    let error = result.as_ref().err().cloned();
+                    if let Some(index) = app.servers.finish_connect(&label, result) {
+                        app.mcp_selection = index;
+                        if ok && let Some(entry) = app.servers.entry_mut(index) {
+                            entry.config.auto_connect = true;
+                        }
+                    }
+                    app.rebuild_catalog();
+                    if ok {
+                        app.status = format!("MCP «{label}» подключён");
+                        app.banner = app.servers.save().err().map(|error| {
+                            (
+                                format!("MCP подключён, но выбор не сохранён: {error}"),
+                                true,
+                            )
+                        });
+                    } else {
+                        let message = format!(
+                            "MCP «{label}» не подключён: {}",
+                            error.unwrap_or_else(|| "неизвестная ошибка".into())
+                        );
+                        app.status = format!("ошибка MCP «{label}»");
+                        app.banner = Some((message, true));
+                    }
+                }
                 AppEvent::Agent(AgentEvent::Exchange(exchange)) => {
                     app.push_exchange(exchange);
                     app.status = "ответ модели получен".into();
@@ -362,6 +534,9 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
         return Action::Quit;
     }
+    if app.mcp_form.is_some() {
+        return handle_mcp_form_key(app, key);
+    }
     if app.chat_focused {
         match key.code {
             KeyCode::Esc => app.chat_focused = false,
@@ -387,6 +562,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         KeyCode::Char('q') => return Action::Quit,
         KeyCode::Char('1') => app.tab = Tab::Chat,
         KeyCode::Char('2') => app.tab = Tab::Api,
+        KeyCode::Char('3') => app.tab = Tab::Mcp,
         _ => match app.tab {
             Tab::Chat => match key.code {
                 KeyCode::Tab => app.tab = Tab::Api,
@@ -455,8 +631,149 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                 KeyCode::Char('c') => app.clear(),
                 _ => {}
             },
+            Tab::Mcp => return handle_mcp_key(app, key),
         },
     }
+    Action::None
+}
+
+fn handle_mcp_key(app: &mut App, key: KeyEvent) -> Action {
+    match key.code {
+        KeyCode::Up => {
+            app.mcp_selection = app.mcp_selection.saturating_sub(1);
+            app.mcp_scroll = 0;
+            app.mcp_delete_confirm = false;
+        }
+        KeyCode::Down => {
+            if app.mcp_selection + 1 < app.servers.len() {
+                app.mcp_selection += 1;
+            }
+            app.mcp_scroll = 0;
+            app.mcp_delete_confirm = false;
+        }
+        KeyCode::PageUp => app.mcp_scroll = app.mcp_scroll.saturating_sub(10),
+        KeyCode::PageDown => app.mcp_scroll = app.mcp_scroll.saturating_add(10),
+        KeyCode::Home => app.mcp_scroll = 0,
+        KeyCode::End => app.mcp_scroll = u16::MAX,
+        KeyCode::Char('a') => {
+            app.mcp_form = Some(McpForm::new());
+            app.mcp_delete_confirm = false;
+        }
+        KeyCode::Char('d') => {
+            let Some(entry) = app.servers.entry(app.mcp_selection) else {
+                return Action::None;
+            };
+            if entry.connecting {
+                app.banner = Some(("дождитесь завершения подключения".into(), true));
+                return Action::None;
+            }
+            if app.mcp_delete_confirm {
+                let index = app.mcp_selection;
+                match app.servers.remove(index) {
+                    Ok(config) => {
+                        app.clamp_mcp_selection();
+                        app.rebuild_catalog();
+                        if let Err(error) = app.servers.save() {
+                            app.banner =
+                                Some((format!("сервер удалён, но не сохранён: {error}"), true));
+                        } else {
+                            app.banner = None;
+                        }
+                        app.status = format!("MCP «{}» удалён", config.label);
+                    }
+                    Err(error) => app.banner = Some((error, true)),
+                }
+                app.mcp_delete_confirm = false;
+            } else {
+                app.mcp_delete_confirm = true;
+                app.status = format!("удалить «{}»? y — да, n/Esc — отмена", entry.config.label);
+            }
+        }
+        KeyCode::Char('y') if app.mcp_delete_confirm => {
+            let index = app.mcp_selection;
+            match app.servers.remove(index) {
+                Ok(config) => {
+                    app.clamp_mcp_selection();
+                    app.rebuild_catalog();
+                    if let Err(error) = app.servers.save() {
+                        app.banner =
+                            Some((format!("сервер удалён, но не сохранён: {error}"), true));
+                    }
+                    app.status = format!("MCP «{}» удалён", config.label);
+                }
+                Err(error) => app.banner = Some((error, true)),
+            }
+            app.mcp_delete_confirm = false;
+        }
+        KeyCode::Char('n') | KeyCode::Esc => {
+            app.mcp_delete_confirm = false;
+            app.status = "удаление отменено".into();
+        }
+        KeyCode::Enter => {
+            let Some(entry) = app.servers.entry(app.mcp_selection) else {
+                return Action::None;
+            };
+            let index = app.mcp_selection;
+            if entry.connecting {
+                app.status = "подключение уже идёт…".into();
+                return Action::None;
+            }
+            if entry.is_connected() {
+                return Action::Disconnect(index);
+            }
+            return Action::Connect(index);
+        }
+        _ => {}
+    }
+    Action::None
+}
+
+fn handle_mcp_form_key(app: &mut App, key: KeyEvent) -> Action {
+    let Some(mut form) = app.mcp_form.take() else {
+        return Action::None;
+    };
+    match key.code {
+        KeyCode::Esc => {
+            app.status = "добавление отменено".into();
+            return Action::None;
+        }
+        KeyCode::Tab | KeyCode::Down => form.field = form.field.next(),
+        KeyCode::BackTab | KeyCode::Up => form.field = form.field.previous(),
+        KeyCode::Backspace => {
+            form.value_mut(form.field).pop();
+        }
+        KeyCode::Enter => {
+            if form.field == McpField::Args {
+                let config = form.to_config();
+                match app.servers.add(config) {
+                    Ok(index) => {
+                        app.mcp_selection = index;
+                        app.mcp_scroll = 0;
+                        app.rebuild_catalog();
+                        let saved = app.servers.save();
+                        app.banner = saved.err().map(|error| {
+                            (format!("сервер добавлен, но не сохранён: {error}"), true)
+                        });
+                        app.status = format!(
+                            "MCP «{}» добавлен · Enter — подключить",
+                            app.servers.entries()[index].config.label
+                        );
+                        return Action::None;
+                    }
+                    Err(error) => {
+                        app.banner = Some((error, true));
+                    }
+                }
+            } else {
+                form.field = form.field.next();
+            }
+        }
+        KeyCode::Char(ch) if form.value(form.field).chars().count() < 300 => {
+            form.value_mut(form.field).push(ch);
+        }
+        _ => {}
+    }
+    app.mcp_form = Some(form);
     Action::None
 }
 
@@ -478,20 +795,25 @@ fn draw(frame: &mut ratatui::Frame, app: &mut App) {
     match app.tab {
         Tab::Chat => draw_chat(frame, chunks[2], app),
         Tab::Api => draw_api(frame, chunks[2], app),
+        Tab::Mcp => draw_mcp(frame, chunks[2], app),
     }
     draw_input(frame, chunks[3], app);
     draw_footer(frame, chunks[4], app);
+    if app.mcp_form.is_some() {
+        draw_mcp_form(frame, area, app);
+    }
 }
 
 fn draw_header(frame: &mut ratatui::Frame, area: Rect, app: &App) {
-    let mcp = match app.catalog.mcp() {
-        Some(client) => format!(
-            "MCP {} · {} · {} инстр.",
-            client.config().label,
-            client.server().name,
+    let mcp = if app.servers.is_empty() {
+        "MCP-серверов нет".to_string()
+    } else {
+        format!(
+            "MCP {}/{} · {} инстр.",
+            app.servers.connected_count(),
+            app.servers.len(),
             app.catalog.mcp_count()
-        ),
-        None => "MCP выключен".into(),
+        )
     };
     let busy = if app.busy { " · [busy]" } else { "" };
     let text = format!(
@@ -522,7 +844,7 @@ fn draw_tabs(frame: &mut ratatui::Frame, area: Rect, app: &App) {
         spans.push(Span::raw(" "));
     }
     spans.push(Span::styled(
-        "  · только две вкладки",
+        "  · чат, журнал API и MCP-серверы",
         Style::default().fg(Color::DarkGray),
     ));
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -621,6 +943,32 @@ fn draw_chat(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
 }
 
 fn draw_input(frame: &mut ratatui::Frame, area: Rect, app: &App) {
+    if app.tab != Tab::Chat {
+        let (title, hint) = match app.tab {
+            Tab::Api => (
+                " API-журнал ",
+                "Tab/Enter — фокус · ←→ — запрос/ответ · ↑↓ — выбор",
+            ),
+            Tab::Mcp => (
+                " MCP-серверы ",
+                "Enter — подключить/отключить · a — добавить · d — удалить",
+            ),
+            Tab::Chat => unreachable!(),
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(title)
+            .border_style(Style::default().fg(Color::DarkGray));
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!("> {hint}"),
+                Style::default().fg(Color::DarkGray),
+            )))
+            .block(block),
+            area,
+        );
+        return;
+    }
     let title = if app.chat_focused {
         " Сообщение · Enter отправить · Esc выйти "
     } else if app.busy {
@@ -867,6 +1215,308 @@ fn draw_api_details(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
     frame.render_widget(paragraph.scroll((app.api_scroll, 0)), chunks[2]);
 }
 
+fn draw_mcp(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
+    let chunks = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(42), Constraint::Percentage(58)])
+        .split(area);
+    draw_mcp_list(frame, chunks[0], app);
+    draw_mcp_details(frame, chunks[1], app);
+}
+
+fn draw_mcp_list(frame: &mut ratatui::Frame, area: Rect, app: &App) {
+    let mut lines = vec![Line::from(Span::styled(
+        "   сервер            инстр.  команда",
+        Style::default().fg(Color::DarkGray),
+    ))];
+    if app.servers.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "Серверов нет. Нажмите a, чтобы добавить.",
+            Style::default().fg(Color::Gray),
+        )));
+    }
+    let width = area.width.saturating_sub(2) as usize;
+    for (index, entry) in app.servers.entries().iter().enumerate() {
+        let selected = index == app.mcp_selection;
+        let marker = if selected { ">" } else { " " };
+        let icon = if entry.connecting {
+            "…"
+        } else if entry.is_connected() {
+            "●"
+        } else if entry.error.is_some() {
+            "!"
+        } else {
+            "○"
+        };
+        let text = truncate(
+            &format!(
+                "{marker}{icon} {:<16} {:>4}  {}",
+                entry.config.label,
+                entry.tool_count(),
+                entry.config.command_line()
+            ),
+            width.max(8),
+        );
+        let style = if selected {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else if entry.is_connected() {
+            Style::default().fg(Color::Green)
+        } else if entry.error.is_some() {
+            Style::default().fg(Color::Red)
+        } else {
+            Style::default().fg(Color::Gray)
+        };
+        lines.push(Line::from(Span::styled(text, style)));
+    }
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" MCP-серверы ")
+        .border_style(Style::default().fg(Color::Cyan));
+    frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+fn draw_mcp_details(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
+    let entry = app.servers.entry(app.mcp_selection).cloned();
+    let Some(entry) = entry else {
+        let block = Block::default().borders(Borders::ALL).title(" Сервер ");
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(Span::styled(
+                    "MCP-серверы не настроены.",
+                    Style::default().fg(Color::Gray),
+                )),
+                Line::from(Span::styled(
+                    "Нажмите a и укажите метку, команду и аргументы.",
+                    Style::default().fg(Color::DarkGray),
+                )),
+            ])
+            .block(block)
+            .wrap(Wrap { trim: false }),
+            area,
+        );
+        return;
+    };
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(7), Constraint::Min(4)])
+        .split(area);
+
+    let status_color = if entry.connecting {
+        Color::Yellow
+    } else if entry.is_connected() {
+        Color::Green
+    } else if entry.error.is_some() {
+        Color::Red
+    } else {
+        Color::Gray
+    };
+    let mut summary = vec![Line::from(vec![
+        Span::styled(
+            format!("{} · {}", entry.config.label, entry.status()),
+            Style::default()
+                .fg(status_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(" · {}", entry.config.command_line()),
+            Style::default().fg(Color::DarkGray),
+        ),
+    ])];
+    if let Some(server) = entry.server_name() {
+        summary.push(Line::from(server));
+        summary.push(Line::from(format!(
+            "инструментов: {} · метка: {}",
+            entry.tool_count(),
+            entry
+                .client
+                .as_ref()
+                .map(|client| client.config().label.clone())
+                .unwrap_or_else(|| "—".into())
+        )));
+    } else if let Some(error) = &entry.error {
+        summary.push(Line::from(Span::styled(
+            format!("ошибка: {error}"),
+            Style::default().fg(Color::Red),
+        )));
+        summary.push(Line::from(Span::styled(
+            "Enter — повторить подключение",
+            Style::default().fg(Color::DarkGray),
+        )));
+    } else {
+        summary.push(Line::from(Span::styled(
+            "Сервер не подключён. Enter — запустить и получить tools/list.",
+            Style::default().fg(Color::Gray),
+        )));
+        summary.push(Line::from(Span::styled(
+            "Команда запускается по stdio; токены берутся из окружения.",
+            Style::default().fg(Color::DarkGray),
+        )));
+    }
+    if let Some(path) = app.servers.path() {
+        summary.push(Line::from(Span::styled(
+            format!("конфиг: {}", path.display()),
+            Style::default().fg(Color::DarkGray),
+        )));
+    }
+    frame.render_widget(
+        Paragraph::new(summary)
+            .block(Block::default().borders(Borders::ALL).title(" Сервер "))
+            .wrap(Wrap { trim: false }),
+        chunks[0],
+    );
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if let Some(client) = &entry.client {
+        for (index, tool) in client.tools().iter().enumerate() {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("{:>3}. ", index + 1),
+                    Style::default().fg(Color::DarkGray),
+                ),
+                Span::styled(
+                    tool.name.clone(),
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]));
+            let description = tool.description.lines().next().unwrap_or("").trim();
+            if !description.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    format!("     {}", truncate(description, 160)),
+                    Style::default().fg(Color::Gray),
+                )));
+            }
+        }
+        if client.tools().is_empty() {
+            lines.push(Line::from(Span::styled(
+                "Сервер не объявил инструментов.",
+                Style::default().fg(Color::Gray),
+            )));
+        }
+        if let Some(instructions) = &client.server().instructions {
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "Инструкции сервера:",
+                Style::default().fg(Color::DarkGray),
+            )));
+            for line in instructions.lines().take(20) {
+                lines.push(Line::from(Span::styled(
+                    format!("  {line}"),
+                    Style::default().fg(Color::DarkGray),
+                )));
+            }
+        }
+    } else {
+        lines.push(Line::from(Span::styled(
+            "Инструменты появятся после подключения.",
+            Style::default().fg(Color::Gray),
+        )));
+    }
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Инструменты MCP ");
+    let paragraph = Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .block(block);
+    let inner_height = chunks[1].height.saturating_sub(2) as usize;
+    let total = paragraph.line_count(chunks[1].width.saturating_sub(2));
+    let max_scroll = total.saturating_sub(inner_height);
+    let scroll = if app.mcp_scroll == u16::MAX {
+        max_scroll
+    } else {
+        (app.mcp_scroll as usize).min(max_scroll)
+    };
+    app.mcp_scroll = scroll.min(u16::MAX as usize) as u16;
+    frame.render_widget(paragraph.scroll((app.mcp_scroll, 0)), chunks[1]);
+}
+
+fn draw_mcp_form(frame: &mut ratatui::Frame, area: Rect, app: &App) {
+    let Some(form) = &app.mcp_form else {
+        return;
+    };
+    let width = area.width.saturating_sub(4).min(84);
+    let height = 11.min(area.height.saturating_sub(2));
+    let popup = Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    frame.render_widget(Clear, popup);
+
+    let field_line = |field: McpField, placeholder: &str| {
+        let active = form.field == field;
+        let raw = form.value(field);
+        let value = if raw.is_empty() {
+            placeholder.to_string()
+        } else {
+            raw.to_string()
+        };
+        let mut spans = vec![
+            Span::styled(
+                if active { "> " } else { "  " },
+                Style::default().fg(Color::Cyan),
+            ),
+            Span::styled(
+                format!(
+                    "{:<10}",
+                    match field {
+                        McpField::Label => "Метка:",
+                        McpField::Command => "Команда:",
+                        McpField::Args => "Аргументы:",
+                    }
+                ),
+                Style::default().fg(Color::Gray),
+            ),
+            Span::styled(
+                value,
+                Style::default().fg(if raw.is_empty() {
+                    Color::DarkGray
+                } else if active {
+                    Color::White
+                } else {
+                    Color::Gray
+                }),
+            ),
+        ];
+        if active {
+            spans.push(Span::styled("▏", Style::default().bg(Color::Cyan)));
+        }
+        Line::from(spans)
+    };
+
+    let lines = vec![
+        field_line(McpField::Label, "например memory"),
+        field_line(McpField::Command, "например npx"),
+        field_line(McpField::Args, "-y @modelcontextprotocol/server-memory"),
+        Line::from(""),
+        Line::from(Span::styled(
+            "Таб/↑↓ — поле · Enter — сохранить · Esc — отмена",
+            Style::default().fg(Color::DarkGray),
+        )),
+        Line::from(Span::styled(
+            "Аргументы разделяются пробелами. Токены берутся из окружения.",
+            Style::default().fg(Color::DarkGray),
+        )),
+    ];
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Добавить MCP-сервер ")
+        .border_style(Style::default().fg(Color::Cyan));
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false }),
+        popup,
+    );
+}
+
 fn draw_footer(frame: &mut ratatui::Frame, area: Rect, app: &App) {
     let hint = match app.tab {
         Tab::Chat if app.chat_focused => "Enter отправить · Esc выйти из ввода · Backspace удалить",
@@ -875,6 +1525,9 @@ fn draw_footer(frame: &mut ratatui::Frame, area: Rect, app: &App) {
             "↑↓/PgUp/PgDn тело · Home/End · ←→ запрос/ответ · Tab/Esc к списку"
         }
         Tab::Api => "↑↓ выбрать · Tab/Enter к телу · ←→ сторона · c очистить · 1 чат",
+        Tab::Mcp if app.mcp_form.is_some() => "Tab/↑↓ поле · Enter сохранить · Esc отмена",
+        Tab::Mcp if app.mcp_delete_confirm => "y — удалить сервер · n/Esc — отмена",
+        Tab::Mcp => "↑↓ выбор · Enter подключить/отключить · a добавить · d удалить · PgUp/PgDn",
     };
     let first = match &app.banner {
         Some((message, true)) => Line::from(Span::styled(
@@ -893,7 +1546,7 @@ fn draw_footer(frame: &mut ratatui::Frame, area: Rect, app: &App) {
     let second = if app.busy {
         " q/Ctrl+C выход · идёт запрос к модели"
     } else {
-        " q выход · 1 Чат · 2 API"
+        " q выход · 1 Чат · 2 API · 3 MCP"
     };
     frame.render_widget(
         Paragraph::new(vec![
@@ -936,14 +1589,16 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     fn app() -> App {
-        App::new(Settings::default(), ToolCatalog::local_only())
+        App::new(Settings::default(), ServerManager::empty())
     }
 
     #[test]
-    fn only_two_tabs_exist() {
-        assert_eq!(Tab::ALL.len(), 2);
+    fn three_tabs_exist() {
+        assert_eq!(Tab::ALL.len(), 3);
         assert_eq!(Tab::Chat.number(), 1);
         assert_eq!(Tab::Api.number(), 2);
+        assert_eq!(Tab::Mcp.number(), 3);
+        assert_eq!(Tab::Mcp.title(), "MCP");
     }
 
     #[test]
@@ -963,6 +1618,34 @@ mod tests {
             handle_key(&mut app, key(KeyCode::Enter)),
             Action::Send("2+2".into())
         );
+    }
+
+    #[test]
+    fn mcp_tab_adds_server_without_network() {
+        let mut app = app();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.tab = Tab::Mcp;
+        assert_eq!(handle_key(&mut app, key(KeyCode::Char('a'))), Action::None);
+        assert!(app.mcp_form.is_some());
+        for ch in "memory".chars() {
+            handle_key(&mut app, key(KeyCode::Char(ch)));
+        }
+        handle_key(&mut app, key(KeyCode::Tab));
+        for ch in "npx".chars() {
+            handle_key(&mut app, key(KeyCode::Char(ch)));
+        }
+        handle_key(&mut app, key(KeyCode::Tab));
+        for ch in "-y @modelcontextprotocol/server-memory".chars() {
+            handle_key(&mut app, key(KeyCode::Char(ch)));
+        }
+        assert_eq!(handle_key(&mut app, key(KeyCode::Enter)), Action::None);
+        assert!(app.mcp_form.is_none());
+        assert_eq!(app.servers.len(), 1);
+        let entry = &app.servers.entries()[0];
+        assert_eq!(entry.config.label, "memory");
+        assert_eq!(entry.config.args.len(), 2);
+        assert_eq!(entry.status(), "выключен");
+        assert_eq!(app.mcp_selection, 0);
     }
 
     #[test]
@@ -996,7 +1679,7 @@ mod tests {
     }
 
     #[test]
-    fn render_shows_exactly_two_tabs() {
+    fn render_shows_three_tabs() {
         let backend = TestBackend::new(100, 30);
         let mut terminal = Terminal::new(backend).unwrap();
         let mut app = app();
@@ -1012,9 +1695,40 @@ mod tests {
             .join("");
         assert!(text.contains("1 Чат"));
         assert!(text.contains("2 API"));
+        assert!(text.contains("3 MCP"));
         assert!(!text.contains("Память"));
         assert!(!text.contains("Настройки"));
-        assert!(!text.contains("3 "));
+    }
+
+    #[test]
+    fn mcp_tab_renders_servers_and_tools_hint() {
+        let backend = TestBackend::new(120, 32);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut app = app();
+        app.servers
+            .add(ServerConfig {
+                label: "memory".into(),
+                command: "npx".into(),
+                args: vec!["-y".into(), "@modelcontextprotocol/server-memory".into()],
+                env: Default::default(),
+                auto_connect: false,
+            })
+            .unwrap();
+        app.tab = Tab::Mcp;
+        terminal
+            .draw(|frame| render_for_test(frame, &mut app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let text: String = buffer
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<Vec<_>>()
+            .join("");
+        assert!(text.contains("MCP-серверы"));
+        assert!(text.contains("memory"));
+        assert!(text.contains("npx"));
+        assert!(text.contains("не подключён"));
     }
 
     #[test]

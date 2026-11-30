@@ -15,7 +15,7 @@
 | 11 | Rust/ratatui стек как в Дне 15 | Rust 2024, ratatui 0.29, crossterm, clap, serde, reqwest | `cargo build` |
 | 12 | Локальные инструменты из Дня 6 | `src/tools.rs`: calculator/currency/time, портированы из `06/src/tools/*` | unit-тесты `tools::tests` |
 | 13 | GitHub MCP | `McpConfig::github()` → `npx -y @modelcontextprotocol/server-github`; токен опционален | `mcp tools`, live-тест |
-| 14 | Только 2 вкладки в TUI (чат и API) | `Tab::ALL = [Chat, Api]`, `draw_tabs`, нет других экранов | `only_two_tabs_exist`; `render_shows_exactly_two_tabs`; снимок TUI |
+| 14 | Вкладки TUI | День 16: `[Chat, Api]`; День 17 добавил `Mcp` (`Tab::ALL = [Chat, Api, Mcp]`) | `three_tabs_exist`; `render_shows_three_tabs`; `docs/17-mcp-manager.md` |
 
 ## Гейт
 
@@ -27,4 +27,5 @@ cargo test
 cargo test --test live_github -- --ignored --nocapture
 ```
 
-Результат: `cargo test` — 29 passed, 1 ignored; живой GitHub-тест — passed.
+Результат Дня 16: `cargo test` — 29 passed, 1 ignored; живой GitHub-тест —
+passed. Результат Дня 17: `cargo test` — 35 passed, 0 ignored.

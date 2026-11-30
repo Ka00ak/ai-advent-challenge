@@ -1,6 +1,7 @@
 //! Единый каталог инструментов: локальные из Дня 6 + инструменты MCP.
 //! Именно этот каталог отдаёт схемы модели и исполняет её выбор.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -12,7 +13,7 @@ use crate::tools::LocalToolRegistry;
 #[derive(Clone)]
 pub struct ToolCatalog {
     local: LocalToolRegistry,
-    mcp: Option<Arc<McpClient>>,
+    mcp: Vec<Arc<McpClient>>,
     schemas: Vec<ToolSchema>,
 }
 
@@ -22,22 +23,30 @@ impl ToolCatalog {
         let schemas = local.schemas();
         Self {
             local,
-            mcp: None,
+            mcp: Vec::new(),
             schemas,
         }
     }
 
     pub fn with_mcp(local: LocalToolRegistry, mcp: Arc<McpClient>) -> Self {
+        Self::with_clients(local, vec![mcp])
+    }
+
+    /// Несколько MCP-серверов в одном каталоге. При совпадении имён побеждает
+    /// локальный инструмент, затем сервер, подключённый раньше.
+    pub fn with_clients(local: LocalToolRegistry, clients: Vec<Arc<McpClient>>) -> Self {
         let mut schemas = local.schemas();
-        let local_names: Vec<String> = schemas.iter().map(|tool| tool.name.clone()).collect();
-        for schema in mcp.schemas() {
-            if !local_names.contains(&schema.name) {
-                schemas.push(schema);
+        let mut names: HashSet<String> = schemas.iter().map(|tool| tool.name.clone()).collect();
+        for client in &clients {
+            for schema in client.schemas() {
+                if names.insert(schema.name.clone()) {
+                    schemas.push(schema);
+                }
             }
         }
         Self {
             local,
-            mcp: Some(mcp),
+            mcp: clients,
             schemas,
         }
     }
@@ -46,7 +55,7 @@ impl ToolCatalog {
         let schemas = local.schemas();
         Self {
             local,
-            mcp: None,
+            mcp: Vec::new(),
             schemas,
         }
     }
@@ -55,8 +64,14 @@ impl ToolCatalog {
         self.schemas.clone()
     }
 
+    /// Первый подключённый MCP-сервер. Оставлен для CLI-диагностики
+    /// и обратной совместимости; TUI работает со всеми клиентами.
     pub fn mcp(&self) -> Option<&Arc<McpClient>> {
-        self.mcp.as_ref()
+        self.mcp.first()
+    }
+
+    pub fn mcp_clients(&self) -> &[Arc<McpClient>] {
+        &self.mcp
     }
 
     pub fn local_count(&self) -> usize {
@@ -93,9 +108,7 @@ impl ToolCatalog {
                 Err(error) => json!({"error": error}),
             };
         }
-        if let Some(mcp) = &self.mcp
-            && mcp.has_tool(name)
-        {
+        if let Some(mcp) = self.mcp.iter().find(|client| client.has_tool(name)) {
             return match mcp.call_tool(name, arguments) {
                 Ok(value) => value,
                 Err(error) => json!({"error": error.to_string()}),

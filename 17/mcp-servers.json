@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "servers": [
+    {
+      "label": "github",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-github"
+      ],
+      "env": {},
+      "auto_connect": true
+    }
+  ]
+}
