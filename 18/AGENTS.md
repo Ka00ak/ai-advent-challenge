@@ -8,9 +8,16 @@
 
 - Планировщик — фоновый поток (таймер), который по интервалу запускает
   задачу через того же `Agent`, что и чат. Отдельный HTTP-клиент не нужен.
+- Для файлов планировщика есть отдельный локальный MCP-сервер
+  `lab16 results-mcp` с инструментами `results_save`, `results_read`,
+  `results_list`. Он работает только внутри `scheduler-results/` и защищён
+  от path traversal.
+- Планировщик не пишет и не читает `scheduler-results/` напрямую: сохранение,
+  чтение и список файлов идут только через `results_*` MCP-инструменты.
+  TUI тоже перечитывает последний файл через MCP.
 - Вкладка `4 Планировщик` умеет: задать задачу, задать интервал в минутах
   (по умолчанию **1**), запустить и остановить таймер одной кнопкой,
-  показать состояние и последний результат.
+  показать состояние и последний файл.
 - Первый запуск после старта выполняется сразу, затем — каждый интервал.
 - Каждый ответ сохраняется в `scheduler-results/` отдельным файлом; имя
   строится по дате и времени запроса. Каталог переопределяется
@@ -19,9 +26,11 @@
   запрос, ответ, вызовы инструментов.
 - Задача выполняется с пустой историей: каждый запуск независим.
 - Если предыдущий запуск ещё идёт, новый тик пропускается.
+- Без подключённого MCP-сервера `results` планировщик не стартует.
 - MCP-клиент — официальный Rust SDK `rmcp` (stdio, `TokioChildProcess`).
-- MCP-серверы — GitHub MCP (`@modelcontextprotocol/server-github`) и
-  локальный NewsAPI MCP (`lab16 news-mcp`, три инструмента `news_*`).
+- MCP-серверы — GitHub MCP (`@modelcontextprotocol/server-github`),
+  локальный NewsAPI MCP (`lab16 news-mcp`, три инструмента `news_*`) и
+  локальный Results MCP (`lab16 results-mcp`, `results_*`).
 - NewsAPI-ключ берётся только из `NEWS_API_KEY`; не писать его в
   `mcp-servers.json`, аргументы процесса, результаты, логи и request body.
 - Локальные инструменты — из Дня 6: `calculate`, `get_current_time`,
@@ -58,6 +67,7 @@ cargo run -- mcp tools
 cargo run -- mcp call search_repositories '{"query":"repo:rust-lang/rust","perPage":1}'
 cargo run -- chat "..."
 cargo run -- news-mcp           # локальный NewsAPI MCP по stdio
+cargo run -- results-mcp        # локальный MCP файлов планировщика
 NEWS_API_KEY=... cargo test news_mcp::tests::live_news_search -- --ignored --nocapture
 LAB16_MCP_DISABLE=1 cargo run -- tui
 ```

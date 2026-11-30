@@ -32,6 +32,7 @@ use crate::catalog::ToolCatalog;
 use crate::domain::{ChatMessage, Exchange, Role};
 use crate::llm::ReqwestClient;
 use crate::mcp::McpClient;
+use crate::results_mcp;
 use crate::scheduler::{self, SavedRun, SchedulerState};
 use crate::servers::{ServerConfig, ServerManager};
 use crate::settings::{Settings, load_api_key};
@@ -252,6 +253,10 @@ enum AppEvent {
         iteration: usize,
         result: Result<SavedRun, String>,
     },
+    ResultsReadFinished {
+        file_name: String,
+        result: Result<String, String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,6 +268,7 @@ enum Action {
     Disconnect(usize),
     SchedulerToggle,
     SchedulerRunNow,
+    SchedulerReadLast,
 }
 
 pub struct App {
@@ -296,6 +302,7 @@ pub struct App {
     pub scheduler_focus: SchedulerFocus,
     pub scheduler_editing: bool,
     pub scheduler_busy: bool,
+    pub scheduler_reading: bool,
     pub scheduler_scroll: u16,
     pub scheduler_button_area: Rect,
     pub scheduler_task_area: Rect,
@@ -340,6 +347,7 @@ impl App {
             scheduler_focus: SchedulerFocus::Task,
             scheduler_editing: false,
             scheduler_busy: false,
+            scheduler_reading: false,
             scheduler_scroll: 0,
             scheduler_button_area: Rect::default(),
             scheduler_task_area: Rect::default(),
@@ -461,6 +469,7 @@ impl App {
         self.scheduler.last_result = None;
         self.scheduler.last_error = None;
         self.scheduler.last_file = None;
+        self.scheduler_reading = false;
         self.scheduler_scroll = 0;
         self.status = "результаты планировщика очищены".into();
     }
@@ -638,6 +647,27 @@ fn event_loop(
                 } => {
                     handle_scheduler_finished(app, generation, iteration, result);
                 }
+                AppEvent::ResultsReadFinished { file_name, result } => {
+                    app.scheduler_reading = false;
+                    match result {
+                        Ok(content) => {
+                            app.scheduler.last_result = Some(content);
+                            app.scheduler.last_file = Some(file_name.clone());
+                            app.scheduler.last_error = None;
+                            app.status = format!("планировщик: {file_name} прочитан через MCP");
+                            app.banner = Some((
+                                format!("файл {file_name} прочитан через MCP results"),
+                                false,
+                            ));
+                        }
+                        Err(error) => {
+                            app.scheduler.last_error = Some(error.clone());
+                            app.status = "планировщик: ошибка чтения файла".into();
+                            app.banner =
+                                Some((format!("не удалось прочитать файл: {error}"), true));
+                        }
+                    }
+                }
                 AppEvent::Finished(Ok(result)) => app.finish_chat(result),
                 AppEvent::Finished(Err(error)) => app.fail_chat(error),
             }
@@ -703,6 +733,7 @@ fn apply_action(app: &mut App, action: Action, tx: &Sender<AppEvent>, api_key: O
         }
         Action::SchedulerToggle => toggle_scheduler(app, tx, api_key),
         Action::SchedulerRunNow => run_scheduler_now(app, tx, api_key),
+        Action::SchedulerReadLast => read_scheduler_last(app, tx),
         Action::None => {}
     }
 }
@@ -717,6 +748,15 @@ fn toggle_scheduler(app: &mut App, tx: &Sender<AppEvent>, api_key: Option<&Strin
     if api_key.is_none() {
         app.banner = Some((
             "планировщик не запущен: нет API-ключа (DEEPSEEK_API_KEY)".into(),
+            true,
+        ));
+        return;
+    }
+    if !results_mcp::is_ready(&app.catalog) {
+        app.banner = Some((
+            "планировщик не запущен: MCP-сервер results не подключён \
+             (вкладка 3 MCP → results)"
+                .into(),
             true,
         ));
         return;
@@ -748,6 +788,13 @@ fn run_scheduler_now(app: &mut App, tx: &Sender<AppEvent>, api_key: Option<&Stri
         app.banner = Some(("нет API-ключа для запуска задачи".into(), true));
         return;
     };
+    if !results_mcp::is_ready(&app.catalog) {
+        app.banner = Some((
+            "MCP-сервер results не подключён: сохранение результата невозможно".into(),
+            true,
+        ));
+        return;
+    }
     let (interval, task) = match app.scheduler_snapshot() {
         Ok(snapshot) => snapshot,
         Err(error) => {
@@ -778,6 +825,37 @@ fn run_scheduler_now(app: &mut App, tx: &Sender<AppEvent>, api_key: Option<&Stri
         now,
         tx.clone(),
     );
+}
+
+/// Читает последний сохранённый файл через MCP-инструмент `results_read`.
+fn read_scheduler_last(app: &mut App, tx: &Sender<AppEvent>) {
+    if app.scheduler_reading {
+        app.banner = Some(("файл уже читается".into(), true));
+        return;
+    }
+    let Some(file_name) = app.scheduler.last_file.clone() else {
+        app.banner = Some(("сохранённых файлов пока нет".into(), true));
+        return;
+    };
+    if !results_mcp::is_ready(&app.catalog) {
+        app.banner = Some((
+            "MCP-сервер results не подключён: чтение невозможно".into(),
+            true,
+        ));
+        return;
+    }
+    app.scheduler_reading = true;
+    app.scheduler_scroll = 0;
+    app.status = format!("чтение {file_name} через MCP…");
+    let catalog = app.catalog.clone();
+    let request_name = file_name.clone();
+    let tx = tx.clone();
+    std::thread::spawn(move || {
+        let result = results_mcp::read_via_mcp(&catalog, &request_name)
+            .map(|read| read.content)
+            .map_err(|error| error.to_string());
+        let _ = tx.send(AppEvent::ResultsReadFinished { file_name, result });
+    });
 }
 
 /// Обрабатывает тик фонового таймера. Устаревшие тики (после остановки или
@@ -843,16 +921,16 @@ fn handle_scheduler_finished(
     match result {
         Ok(saved) => {
             if current {
-                app.scheduler
-                    .finish_ok(saved.path.clone(), saved.text.clone());
+                let content = saved.content.clone().unwrap_or_else(|| saved.text.clone());
+                app.scheduler.finish_ok(saved.file_name.clone(), content);
                 app.status = format!(
-                    "планировщик: запуск #{iteration} сохранён · {} шаг(ов) · {} токенов",
+                    "планировщик: запуск #{iteration} сохранён через MCP · {} шаг(ов) · {} токенов",
                     saved.steps, saved.total_tokens
                 );
                 app.banner = Some((
                     format!(
                         "фоновая задача #{iteration} сохранена: {}",
-                        saved.path.display()
+                        scheduler::result_path(&saved.file_name).display()
                     ),
                     false,
                 ));
@@ -966,15 +1044,25 @@ fn run_scheduler_job(
         })
         .map_err(|error| error.to_string())
         .and_then(|turn| {
-            scheduler::write_result(
-                &scheduler::results_dir(),
+            let document = scheduler::build_result(
                 started_at,
                 interval_minutes,
                 &settings.model,
                 &task,
                 &turn,
-            )
-            .map_err(|error| error.to_string())
+            );
+            let saved =
+                results_mcp::save_via_mcp(&catalog, &document.file_name, &document.markdown)?;
+            let content = results_mcp::read_via_mcp(&catalog, &saved.name)
+                .map(|read| read.content)
+                .unwrap_or_else(|_| document.markdown.clone());
+            Ok(SavedRun {
+                file_name: saved.name,
+                text: document.text,
+                content: Some(content),
+                steps: document.steps,
+                total_tokens: document.total_tokens,
+            })
         });
     let _ = tx.send(AppEvent::SchedulerFinished {
         generation,
@@ -1143,6 +1231,7 @@ fn handle_scheduler_key(app: &mut App, key: KeyEvent) -> Action {
         },
         KeyCode::Char('s') | KeyCode::Char(' ') => return Action::SchedulerToggle,
         KeyCode::Char('r') => return Action::SchedulerRunNow,
+        KeyCode::Char('l') => return Action::SchedulerReadLast,
         KeyCode::Char('c') => app.clear(),
         KeyCode::Up => app.scheduler_scroll = app.scheduler_scroll.saturating_sub(1),
         KeyCode::Down => app.scheduler_scroll = app.scheduler_scroll.saturating_add(1),
@@ -1608,7 +1697,7 @@ fn draw_input(frame: &mut ratatui::Frame, area: Rect, app: &App) {
             ),
             Tab::Scheduler => (
                 " Планировщик ",
-                "Tab — поле · Enter — редактировать/запустить · s — старт/стоп · r — запустить сейчас",
+                "Tab — поле · Enter — редактировать/запустить · s — старт/стоп · r — сейчас · l — чтение через MCP",
             ),
             Tab::Chat => unreachable!(),
         };
@@ -2144,7 +2233,7 @@ fn draw_scheduler(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(10),
+            Constraint::Length(11),
             Constraint::Length(3),
             Constraint::Length(5),
             Constraint::Min(4),
@@ -2172,6 +2261,17 @@ fn draw_scheduler_status(frame: &mut ratatui::Frame, area: Rect, app: &App) {
                     .fg(state_color)
                     .add_modifier(Modifier::BOLD),
             ),
+        ]),
+        Line::from(vec![
+            Span::styled("MCP results: ", Style::default().fg(Color::DarkGray)),
+            if results_mcp::is_ready(&app.catalog) {
+                Span::styled("подключён", Style::default().fg(Color::Green))
+            } else {
+                Span::styled(
+                    "не подключён (вкладка 3 MCP)",
+                    Style::default().fg(Color::Red),
+                )
+            },
         ]),
         Line::from(format!(
             "интервал: {} мин · запусков: {} · тиков: {} · пропущено: {}",
@@ -2205,15 +2305,21 @@ fn draw_scheduler_status(frame: &mut ratatui::Frame, area: Rect, app: &App) {
             Style::default().fg(Color::Yellow),
         )));
     }
+    if app.scheduler_reading {
+        lines.push(Line::from(Span::styled(
+            "чтение файла через MCP…",
+            Style::default().fg(Color::Yellow),
+        )));
+    }
     if let Some(started) = &app.scheduler.last_started_at {
         lines.push(Line::from(format!(
             "последний запуск: {}",
             started.format("%Y-%m-%d %H:%M:%S")
         )));
     }
-    if let Some(path) = &app.scheduler.last_file {
+    if let Some(file_name) = &app.scheduler.last_file {
         lines.push(Line::from(Span::styled(
-            format!("файл: {}", path.display()),
+            format!("файл: {}", scheduler::result_path(file_name).display()),
             Style::default().fg(Color::Green),
         )));
     }
@@ -2323,7 +2429,7 @@ fn draw_scheduler_controls(frame: &mut ratatui::Frame, area: Rect, app: &mut App
             Style::default().fg(Color::Gray),
         )),
         Line::from(Span::styled(
-            "первый запуск — сразу после старта",
+            "l — прочитать последний файл через MCP",
             Style::default().fg(Color::DarkGray),
         )),
     ];
@@ -2343,18 +2449,18 @@ fn draw_scheduler_result(frame: &mut ratatui::Frame, area: Rect, app: &mut App) 
         ))),
         None => {
             lines.push(Line::from(Span::styled(
-                "Здесь появится последний ответ фоновой задачи.",
+                "Здесь появится содержимое файла результатов.",
                 Style::default().fg(Color::Gray),
             )));
             lines.push(Line::from(Span::styled(
-                "Каждый запуск также пишется в scheduler-results/.",
+                "Запись и чтение идут через MCP results; l — перечитать последний файл.",
                 Style::default().fg(Color::DarkGray),
             )));
         }
     }
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" Последний результат ");
+        .title(" Последний файл (MCP results) ");
     let paragraph = Paragraph::new(lines)
         .block(block)
         .wrap(Wrap { trim: false });
@@ -2486,7 +2592,7 @@ fn draw_footer(frame: &mut ratatui::Frame, area: Rect, app: &App) {
             "ввод текста · Enter завершить · Esc выйти · Tab сменить поле"
         }
         Tab::Scheduler => {
-            "Tab поле · Enter редактировать/запустить · s старт/стоп · r сейчас · 2 API"
+            "Tab поле · Enter редактировать/запустить · s старт/стоп · r сейчас · l чтение через MCP"
         }
     };
     let first = match &app.banner {
@@ -3045,6 +3151,10 @@ mod tests {
             handle_key(&mut app, key(KeyCode::Char('r'))),
             Action::SchedulerRunNow
         );
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Char('l'))),
+            Action::SchedulerReadLast
+        );
     }
 
     #[test]
@@ -3166,7 +3276,8 @@ mod tests {
         assert!(text.contains("Интервал (мин)"));
         assert!(text.contains("Запустить"));
         assert!(text.contains("собирай новости по экономике"));
-        assert!(text.contains("Последний результат"));
+        assert!(text.contains("Последний файл (MCP results)"));
+        assert!(text.contains("MCP results:"));
         assert!(text.contains("Экономика: главное за день."));
 
         app.start_scheduler().unwrap();

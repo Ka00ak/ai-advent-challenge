@@ -2,12 +2,12 @@
 //!
 //! Пользователь задаёт задачу и интервал в минутах. Пока планировщик
 //! запущен, фоновый поток раз в интервал шлёт TUI событие `Tick`; TUI
-//! выполняет ход агента с этой задачей, а готовый ответ сохраняет в
-//! `scheduler-results/` отдельным Markdown-файлом. Имя файла строится по
-//! дате и времени запуска. Состояние планировщика отделено от TUI, поэтому
-//! его можно проверить без сети и без запуска потоков.
+//! выполняет ход агента с этой задачей, а готовый ответ сохраняет через
+//! локальный MCP-сервер `results-mcp` в `scheduler-results/`. Имя файла
+//! строится по дате и времени запуска. Состояние планировщика отделено от
+//! TUI, поэтому его можно проверить без сети и без запуска потоков.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono::{DateTime, Local};
@@ -34,9 +34,10 @@ pub struct SchedulerState {
     pub skipped: usize,
     pub next_run_at: Option<DateTime<Local>>,
     pub last_started_at: Option<DateTime<Local>>,
-    pub last_file: Option<PathBuf>,
+    /// Имя последнего сохранённого файла (без каталога).
+    pub last_file: Option<String>,
     pub last_error: Option<String>,
-    /// Последний ответ модели — для панели «Последний результат».
+    /// Содержимое последнего файла, прочитанное через MCP.
     pub last_result: Option<String>,
 }
 
@@ -129,9 +130,9 @@ impl SchedulerState {
         self.last_started_at = Some(now);
     }
 
-    pub fn finish_ok(&mut self, path: PathBuf, text: String) {
-        self.last_file = Some(path);
-        self.last_result = Some(text);
+    pub fn finish_ok(&mut self, file_name: String, content: String) {
+        self.last_file = Some(file_name);
+        self.last_result = Some(content);
         self.last_error = None;
     }
 
@@ -177,51 +178,49 @@ pub fn result_file_name(at: DateTime<Local>) -> String {
     format!("{}.md", at.format("%Y-%m-%d_%H-%M-%S"))
 }
 
-/// Сохранённый результат одного запуска.
+/// Готовый документ для сохранения через `results_save`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SavedRun {
-    pub path: PathBuf,
+pub struct ResultDocument {
+    pub file_name: String,
+    pub markdown: String,
     pub text: String,
     pub steps: usize,
     pub total_tokens: usize,
 }
 
-/// Пишет ответ агента в Markdown-файл. Если файл с таким именем уже есть,
-/// добавляет числовой суффикс, чтобы не перезаписать соседний запуск.
-pub fn write_result(
-    directory: &Path,
+/// Сохранённый результат одного запуска. `content` — данные, прочитанные
+/// обратно через MCP-инструмент `results_read`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedRun {
+    pub file_name: String,
+    pub text: String,
+    pub content: Option<String>,
+    pub steps: usize,
+    pub total_tokens: usize,
+}
+
+/// Путь к результату — только для отображения. Само чтение и запись идут
+/// через MCP-сервер `results-mcp`.
+pub fn result_path(file_name: &str) -> PathBuf {
+    results_dir().join(file_name)
+}
+
+/// Собирает Markdown-документ и имя файла. Файл не трогает: запись
+/// выполняет MCP-сервер `results-mcp`.
+pub fn build_result(
     at: DateTime<Local>,
     interval_minutes: u64,
     model: &str,
     task: &str,
     turn: &TurnResult,
-) -> Result<SavedRun, String> {
-    std::fs::create_dir_all(directory).map_err(|error| {
-        format!(
-            "не удалось создать каталог результатов {}: {error}",
-            directory.display()
-        )
-    })?;
-
-    let base = result_file_name(at);
-    let stem = base.trim_end_matches(".md");
-    let mut path = directory.join(&base);
-    let mut suffix = 2;
-    while path.exists() {
-        path = directory.join(format!("{stem}-{suffix}.md"));
-        suffix += 1;
-    }
-
-    let markdown = result_markdown(at, interval_minutes, model, task, turn);
-    std::fs::write(&path, markdown)
-        .map_err(|error| format!("не удалось записать {}: {error}", path.display()))?;
-
-    Ok(SavedRun {
-        path,
+) -> ResultDocument {
+    ResultDocument {
+        file_name: result_file_name(at),
+        markdown: result_markdown(at, interval_minutes, model, task, turn),
         text: turn.final_text.clone(),
         steps: turn.steps,
         total_tokens: turn.usage.total_tokens,
-    })
+    }
 }
 
 fn result_markdown(
@@ -370,41 +369,22 @@ mod tests {
     }
 
     #[test]
-    fn write_result_creates_markdown_and_avoids_overwrite() {
-        let directory = tempfile::tempdir().unwrap();
-        let first = write_result(
-            directory.path(),
+    fn build_result_uses_request_time_and_markdown() {
+        let document = build_result(
             at(12, 0, 0),
             5,
             "deepseek-chat",
             "собирай новости по экономике",
             &turn(),
-        )
-        .unwrap();
-        assert_eq!(
-            first.path.file_name().unwrap().to_string_lossy(),
-            "2026-11-30_12-00-00.md"
         );
-        let text = std::fs::read_to_string(&first.path).unwrap();
-        assert!(text.contains("собирай новости по экономике"));
-        assert!(text.contains("Экономика: главное за день."));
-        assert!(text.contains("- Интервал: 5 мин"));
-        assert!(text.contains("токенов: 30"));
-
-        let second = write_result(
-            directory.path(),
-            at(12, 0, 0),
-            5,
-            "deepseek-chat",
-            "собирай новости по экономике",
-            &turn(),
-        )
-        .unwrap();
-        assert_ne!(first.path, second.path);
-        assert_eq!(
-            second.path.file_name().unwrap().to_string_lossy(),
-            "2026-11-30_12-00-00-2.md"
-        );
+        assert_eq!(document.file_name, "2026-11-30_12-00-00.md");
+        assert!(document.markdown.contains("собирай новости по экономике"));
+        assert!(document.markdown.contains("Экономика: главное за день."));
+        assert!(document.markdown.contains("- Интервал: 5 мин"));
+        assert!(document.markdown.contains("токенов: 30"));
+        assert_eq!(document.text, "Экономика: главное за день.");
+        assert_eq!(document.steps, 1);
+        assert_eq!(document.total_tokens, 30);
     }
 
     #[test]
