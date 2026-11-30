@@ -4,7 +4,8 @@
 //! серверы можно просматривать, подключать, добавлять и удалять. Планировщик
 //! запускает несколько фоновых задач по таймерам и сохраняет каждый ответ в
 //! отдельный файл. Пайплайн выполняет цепочку news_search → news_summarize →
-//! results_save, показывает шаги и позволяет ломать цепочку режимами инструментов.
+//! results_save через тот же Agent/LLM, показывает шаги и позволяет ломать
+//! цепочку режимами инструментов.
 
 use std::collections::HashMap;
 use std::io::stdout;
@@ -37,7 +38,7 @@ use crate::domain::{ChatMessage, Exchange, Role};
 use crate::llm::ReqwestClient;
 use crate::mcp::McpClient;
 use crate::pipeline::{
-    self, PipelineControl, PipelineEvent, PipelineState, PipelineStatus, StepKind, ToolInvoker,
+    self, PipelineAgent, PipelineControl, PipelineEvent, PipelineState, PipelineStatus, StepKind,
 };
 use crate::results_mcp;
 use crate::scheduler::{self, SavedRun, SchedulerState};
@@ -339,6 +340,8 @@ pub struct App {
     pub servers: ServerManager,
     pub history: Vec<ChatMessage>,
     pub exchanges: Vec<Exchange>,
+    /// Подпись к записи API: для запросов пайплайна — номер шага.
+    pub api_labels: Vec<Option<String>>,
     pub tab: Tab,
     pub chat_input: String,
     pub chat_focused: bool,
@@ -394,6 +397,7 @@ impl App {
             servers,
             history: Vec::new(),
             exchanges: Vec::new(),
+            api_labels: Vec::new(),
             tab: Tab::Chat,
             chat_input: String::new(),
             chat_focused: false,
@@ -534,12 +538,15 @@ impl App {
     }
 
     pub fn push_exchange(&mut self, exchange: Exchange) {
+        self.push_exchange_with_label(exchange, None);
+    }
+
+    pub fn push_exchange_with_label(&mut self, exchange: Exchange, label: Option<String>) {
         let follow = self.api_selection + 1 >= self.exchanges.len();
         self.exchanges.push(exchange);
+        self.api_labels.push(label);
         if follow {
             self.api_selection = self.exchanges.len().saturating_sub(1);
-            self.api_focus = ApiFocus::List;
-            self.api_side = ApiSide::Request;
             self.api_scroll = 0;
         }
     }
@@ -775,6 +782,7 @@ impl App {
             }
             Tab::Api => {
                 self.exchanges.clear();
+                self.api_labels.clear();
                 self.api_selection = 0;
                 self.api_scroll = 0;
                 self.status = "API-журнал очищен".into();
@@ -891,7 +899,18 @@ fn event_loop(
                     }
                 }
                 AppEvent::Agent(AgentEvent::Exchange(exchange)) => {
-                    app.push_exchange(exchange);
+                    let label = if app.pipeline.is_active() {
+                        app.pipeline.current_step.map(|index| {
+                            format!(
+                                "пайплайн · шаг {}: {}",
+                                index + 1,
+                                StepKind::ALL[index].title()
+                            )
+                        })
+                    } else {
+                        None
+                    };
+                    app.push_exchange_with_label(exchange, label);
                     app.status = "ответ модели получен".into();
                 }
                 AppEvent::Agent(AgentEvent::ToolCall {
@@ -1057,7 +1076,7 @@ fn apply_action(app: &mut App, action: Action, tx: &Sender<AppEvent>, api_key: O
         Action::SchedulerToggle => toggle_scheduler(app, tx, api_key),
         Action::SchedulerRunNow => run_scheduler_now(app, tx, api_key),
         Action::SchedulerReadLast => read_scheduler_last(app, tx),
-        Action::PipelineRun => start_pipeline(app, tx),
+        Action::PipelineRun => start_pipeline(app, tx, api_key),
         Action::PipelinePause => {
             if let Err(error) = app.toggle_pipeline_pause() {
                 app.banner = Some((error, true));
@@ -1068,10 +1087,24 @@ fn apply_action(app: &mut App, action: Action, tx: &Sender<AppEvent>, api_key: O
     }
 }
 
-/// Запускает пайплайн в фоновом потоке. Все шаги идут через MCP-каталог,
-/// поэтому TUI остаётся отзывчивым, а пауза проверяется между вызовами.
-/// Каждый MCP-вызов дополнительно попадает в журнал вкладки `2 API`.
-fn start_pipeline(app: &mut App, tx: &Sender<AppEvent>) {
+/// Запускает пайплайн в фоновом потоке. Каждый шаг — отдельный ход того же
+/// `Agent`, что и чат: модель выбирает MCP-инструмент, а её HTTP-обмены идут
+/// в журнал вкладки `2 API`.
+fn start_pipeline(app: &mut App, tx: &Sender<AppEvent>, api_key: Option<&String>) {
+    let Some(key) = api_key.cloned() else {
+        app.banner = Some((
+            "пайплайн не запущен: нет API-ключа (DEEPSEEK_API_KEY)".into(),
+            true,
+        ));
+        return;
+    };
+    let client = match ReqwestClient::new(&app.settings.base_url, Some(key)) {
+        Ok(client) => client,
+        Err(error) => {
+            app.banner = Some((format!("пайплайн не запущен: {error}"), true));
+            return;
+        }
+    };
     let control = match app.begin_pipeline() {
         Ok(control) => control,
         Err(error) => {
@@ -1082,20 +1115,25 @@ fn start_pipeline(app: &mut App, tx: &Sender<AppEvent>) {
     let generation = app.pipeline.generation;
     let run_number = app.pipeline.run_number;
     app.push_exchange(pipeline_start_exchange(run_number, Local::now()));
+    let settings = app.settings.clone();
     let catalog = app.catalog.clone();
     let tx = tx.clone();
     std::thread::spawn(move || {
         let now = Local::now();
-        let logger = PipelineToolLogger {
-            catalog,
-            tx: tx.clone(),
-            generation,
-            run_number,
+        let agent = Agent {
+            settings: &settings,
+            client: &client,
+            catalog: &catalog,
         };
+        let runner = LlmPipelineAgent { agent };
         let mut notify = |event: PipelineEvent| {
             let _ = tx.send(AppEvent::Pipeline { generation, event });
         };
-        let outcome = pipeline::run_pipeline(&logger, &control, now, &mut notify);
+        let mut on_agent_event = |event: AgentEvent| {
+            let _ = tx.send(AppEvent::Agent(event));
+        };
+        let outcome =
+            pipeline::run_pipeline(&runner, &control, now, &mut notify, &mut on_agent_event);
         let finish = pipeline_finish_exchange(run_number, &outcome);
         let _ = tx.send(AppEvent::PipelineApi {
             generation,
@@ -1104,40 +1142,25 @@ fn start_pipeline(app: &mut App, tx: &Sender<AppEvent>) {
     });
 }
 
-/// Обёртка над каталогом: выполняет MCP-вызов и отправляет в API-журнал
-/// пару «аргументы → результат». Модель при этом не вызывается.
-struct PipelineToolLogger {
-    catalog: ToolCatalog,
-    tx: Sender<AppEvent>,
-    generation: u64,
-    run_number: usize,
+/// Реальный LLM-раннер пайплайна: тот же `Agent`, что у чата, с пустой
+/// историей на каждый шаг.
+struct LlmPipelineAgent<'a> {
+    agent: Agent<'a>,
 }
 
-impl ToolInvoker for PipelineToolLogger {
+impl PipelineAgent for LlmPipelineAgent<'_> {
     fn has_tool(&self, name: &str) -> bool {
-        self.catalog.contains(name)
+        self.agent.catalog.contains(name)
     }
 
-    fn invoke(&self, name: &str, arguments: &Value) -> Result<Value, String> {
-        let started = Local::now();
-        let result = self.catalog.invoke(name, arguments);
-        let duration_ms = Local::now()
-            .signed_duration_since(started)
-            .num_milliseconds()
-            .max(0) as u128;
-        let exchange = pipeline_call_exchange(
-            self.run_number,
-            name,
-            arguments,
-            &result,
-            started.format("%H:%M:%S").to_string(),
-            duration_ms,
-        );
-        let _ = self.tx.send(AppEvent::PipelineApi {
-            generation: self.generation,
-            exchange,
-        });
-        result
+    fn run(
+        &self,
+        prompt: &str,
+        on_event: &mut dyn FnMut(AgentEvent),
+    ) -> Result<TurnResult, String> {
+        self.agent
+            .run(&[], prompt, on_event)
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -1162,10 +1185,10 @@ fn pipeline_start_exchange(run_number: usize, now: chrono::DateTime<Local>) -> E
                 "run": run_number,
                 "event": "start",
                 "steps": steps,
-                "orchestrator": "pipeline::run_pipeline",
+                "orchestrator": "Agent + DeepSeek Chat Completions",
             },
             "task": "Найти новости по экономике за последние сутки, сделать саммари каждой и сохранить все саммари в один файл",
-            "note": "Детерминированный пайплайн MCP: HTTP-запроса к модели нет, ниже будут вызовы MCP-инструментов",
+            "note": "Пайплайн выполняет LLM: каждый шаг — отдельный HTTP-запрос к модели, ниже появятся записи М с tool_calls и tool-результатами",
         }),
         response: Some(json!({
             "status": "started",
@@ -1173,45 +1196,6 @@ fn pipeline_start_exchange(run_number: usize, now: chrono::DateTime<Local>) -> E
             "steps": 3,
         })),
         error: None,
-        usage: Default::default(),
-    }
-}
-
-fn pipeline_call_exchange(
-    run_number: usize,
-    tool: &str,
-    arguments: &Value,
-    result: &Result<Value, String>,
-    started_at: String,
-    duration_ms: u128,
-) -> Exchange {
-    let step = pipeline::step_for_tool(tool);
-    let step_number = step.map(|index| index + 1).unwrap_or(0);
-    let step_title = step
-        .map(|index| StepKind::ALL[index].title())
-        .unwrap_or("MCP-вызов");
-    let response = match result {
-        Ok(value) => json!({"tool": tool, "result": value}),
-        Err(error) => json!({"tool": tool, "error": error}),
-    };
-    Exchange {
-        id: Uuid::new_v4().to_string(),
-        iteration: step_number.max(1),
-        started_at,
-        duration_ms,
-        request: json!({
-            "pipeline": {
-                "run": run_number,
-                "event": "tool",
-                "step": step_number,
-                "step_title": step_title,
-                "tool": tool,
-            },
-            "tool": tool,
-            "arguments": arguments,
-        }),
-        response: Some(response),
-        error: result.as_ref().err().cloned(),
         usage: Default::default(),
     }
 }
@@ -2618,12 +2602,19 @@ fn draw_api_list(frame: &mut ratatui::Frame, area: Rect, app: &App) {
         };
         let source = if is_pipeline_exchange(exchange) {
             "П"
+        } else if app
+            .api_labels
+            .get(index)
+            .and_then(Option::as_deref)
+            .is_some()
+        {
+            "МП"
         } else {
             "М"
         };
         lines.push(Line::from(Span::styled(
             format!(
-                "{marker}{}  {}  {} {:>3}   {:<7} {:>5}",
+                "{marker}{}  {}  {:>2} {:>3}   {:<7} {:>5}",
                 index + 1,
                 exchange.started_at,
                 source,
@@ -2697,14 +2688,14 @@ fn draw_api_details(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
         .and_then(|meta| meta.get("step"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
-    let pipeline_tool = pipeline
-        .and_then(|meta| meta.get("tool"))
-        .and_then(Value::as_str)
-        .unwrap_or("—");
     let pipeline_step_title = pipeline
         .and_then(|meta| meta.get("step_title"))
         .and_then(Value::as_str)
         .unwrap_or("—");
+    let pipeline_label = app
+        .api_labels
+        .get(app.api_selection)
+        .and_then(Option::as_deref);
 
     let usage = &exchange.usage;
     let headline = if is_pipeline {
@@ -2734,18 +2725,22 @@ fn draw_api_details(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
         ]),
         if is_pipeline {
             Line::from(format!(
-                "источник: пайплайн MCP · инструмент: {pipeline_tool} · \
-                 HTTP-запроса к модели нет"
+                "служебная запись пайплайна · событие: {pipeline_event} · \
+                 запросы к модели идут в записях М"
             ))
         } else {
-            Line::from(format!(
+            let mut line = format!(
                 "модель: {} · инструментов в запросе: {}",
                 app.settings.model,
                 exchange.tool_names().len()
-            ))
+            );
+            if let Some(label) = pipeline_label {
+                line.push_str(&format!(" · {label}"));
+            }
+            Line::from(line)
         },
         if is_pipeline {
-            Line::from("tokens: — · шаг выполняется детерминированно".to_string())
+            Line::from("tokens: — · служебная запись; токены запросов — в М".to_string())
         } else {
             Line::from(format!(
                 "tokens: prompt {} · completion {} · total {}",
@@ -2833,8 +2828,8 @@ fn draw_api_details(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
             ("start", ApiSide::Request) => " Описание пайплайна ",
             ("start", ApiSide::Response) => " Статус запуска ",
             ("finish", _) => " Итог пайплайна ",
-            (_, ApiSide::Request) => " Аргументы MCP-вызова ",
-            (_, ApiSide::Response) => " Результат MCP-вызова ",
+            (_, ApiSide::Request) => " Служебная запись пайплайна ",
+            (_, ApiSide::Response) => " Статус записи ",
         }
     } else {
         match app.api_side {
@@ -4959,26 +4954,34 @@ mod tests {
     }
 
     #[test]
-    fn pipeline_calls_are_visible_in_api_tab() {
+    fn pipeline_start_and_model_requests_are_visible_in_api_tab() {
         let backend = TestBackend::new(160, 44);
         let mut terminal = Terminal::new(backend).unwrap();
         let mut app = app();
         app.push_exchange(pipeline_start_exchange(1, Local::now()));
-        let arguments = json!({"query": "экономика", "language": "ru"});
-        app.push_exchange(pipeline_call_exchange(
-            1,
-            pipeline::SEARCH_TOOL,
-            &arguments,
-            &Ok(json!({"articles": [{"title": "ВВП вырос"}]})),
-            "12:00:00".into(),
-            17,
-        ));
-        assert!(is_pipeline_exchange(&app.exchanges[1]));
-        assert_eq!(app.exchanges[1].request["pipeline"]["step"], 1);
-        assert_eq!(
-            app.exchanges[1].response.as_ref().unwrap()["result"]["articles"][0]["title"],
-            "ВВП вырос"
+        app.push_exchange_with_label(
+            Exchange {
+                id: "model-1".into(),
+                iteration: 1,
+                started_at: "12:00:00".into(),
+                duration_ms: 25,
+                request: json!({
+                    "model": "deepseek-chat",
+                    "messages": [{"role": "user", "content": "шаг 1: news_search"}],
+                    "tools": [{"type": "function", "function": {"name": "news_search"}}]
+                }),
+                response: Some(json!({
+                    "choices": [{"message": {"role": "assistant", "content": null, "tool_calls": [
+                        {"id": "call_1", "type": "function", "function": {"name": "news_search", "arguments": "{\"query\":\"экономика\"}"}}
+                    ]}}]
+                })),
+                error: None,
+                usage: Default::default(),
+            },
+            Some("пайплайн · шаг 1: Поиск новостей по экономике".into()),
         );
+        assert!(is_pipeline_exchange(&app.exchanges[0]));
+        assert!(!is_pipeline_exchange(&app.exchanges[1]));
 
         app.tab = Tab::Api;
         terminal
@@ -4993,29 +4996,15 @@ mod tests {
             .collect::<Vec<_>>()
             .join("");
         assert!(text.contains("Журнал API: модель и пайплайн"));
-        assert!(text.contains("пайплайн · шаг 1"));
-        assert!(text.contains("источник: пайплайн MCP"));
+        assert!(text.contains("М"));
+        assert!(text.contains("П"));
+        assert!(text.contains("МП"));
+        assert!(text.contains("HTTP-запрос"));
+        assert!(text.contains("deepseek-chat"));
         assert!(text.contains("news_search"));
-        assert!(text.contains("Аргументы MCP-вызова"));
-        assert!(text.contains("экономика"));
-
-        app.api_side = ApiSide::Response;
-        terminal
-            .draw(|frame| render_for_test(frame, &mut app))
-            .unwrap();
-        let text: String = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect::<Vec<_>>()
-            .join("");
-        assert!(text.contains("Результат MCP-вызова"));
-        assert!(text.contains("ВВП вырос"));
+        assert!(text.contains("пайплайн · шаг 1: Поиск новостей по экономике"));
 
         app.api_selection = 0;
-        app.api_side = ApiSide::Request;
         terminal
             .draw(|frame| render_for_test(frame, &mut app))
             .unwrap();
@@ -5029,55 +5018,38 @@ mod tests {
             .join("");
         assert!(text.contains("пайплайн · запуск"));
         assert!(text.contains("Описание пайплайна"));
-        assert!(text.contains("HTTP-запроса к модели нет"));
+        assert!(text.contains("HTTP-запрос к модели"));
     }
 
     #[test]
-    fn pipeline_tool_logger_sends_exchange_to_api_journal() {
-        let (tx, rx) = mpsc::channel();
-        let logger = PipelineToolLogger {
-            catalog: ToolCatalog::local_only(),
-            tx,
-            generation: 7,
-            run_number: 2,
+    fn pipeline_finish_exchange_shows_outcome_in_api_tab() {
+        let backend = TestBackend::new(160, 44);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut app = app();
+        let outcome = pipeline::PipelineOutcome {
+            ok: true,
+            cancelled: false,
+            message: "пайплайн завершён: саммари 2/2 новостей сохранены".into(),
+            file: Some("pipeline-test.md".into()),
+            articles: 2,
+            summarized: 2,
         };
-        let result = logger.invoke("calculate", &json!({"expression": "2+2"}));
-        assert_eq!(result.unwrap()["result"], 4.0);
-        match rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("событие API")
-        {
-            AppEvent::PipelineApi {
-                generation,
-                exchange,
-            } => {
-                assert_eq!(generation, 7);
-                assert_eq!(exchange.request["pipeline"]["run"], 2);
-                assert_eq!(exchange.request["tool"], "calculate");
-                assert_eq!(exchange.request["arguments"]["expression"], "2+2");
-                assert_eq!(exchange.response.unwrap()["result"]["result"], 4.0);
-                assert!(exchange.error.is_none());
-            }
-            other => panic!("неожиданное событие: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn failed_pipeline_call_exchange_has_error_status() {
-        let exchange = pipeline_call_exchange(
-            3,
-            pipeline::SUMMARIZE_TOOL,
-            &json!({"title": "Новость"}),
-            &Err("саммари недоступно".into()),
-            "12:00:01".into(),
-            5,
-        );
-        assert_eq!(exchange.status(), "error");
-        assert_eq!(exchange.error.as_deref(), Some("саммари недоступно"));
-        assert_eq!(exchange.request["pipeline"]["step"], 2);
-        assert_eq!(
-            exchange.request["pipeline"]["step_title"],
-            "Саммари каждой новости"
-        );
+        app.push_exchange(pipeline_finish_exchange(1, &outcome));
+        app.tab = Tab::Api;
+        app.api_side = ApiSide::Response;
+        terminal
+            .draw(|frame| render_for_test(frame, &mut app))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<Vec<_>>()
+            .join("");
+        assert!(text.contains("пайплайн · завершение"));
+        assert!(text.contains("Итог пайплайна"));
+        assert!(text.contains("pipeline-test.md"));
     }
 }

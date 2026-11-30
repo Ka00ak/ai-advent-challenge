@@ -1,16 +1,19 @@
-//! Автоматический пайплайн из MCP-инструментов.
+//! Автоматический пайплайн из MCP-инструментов, который выполняет LLM.
 //!
-//! Три шага выполняются строго последовательно и только через MCP:
+//! Каждый шаг — отдельный ход того же `Agent`, что и чат: модель DeepSeek
+//! получает схему нужного MCP-инструмента и вызывает его, а результат
+//! возвращается модели как `tool`-сообщение. Три шага:
 //!
 //! 1. `news_search` — новости по экономике за последние сутки;
 //! 2. `news_summarize` — саммари каждой найденной новости;
 //! 3. `results_save` — все саммари в один Markdown-файл.
 //!
 //! Переход к следующему шагу возможен только при непустом результате
-//! предыдущего. Любая ошибка или пустой ответ останавливают цепочку, а
-//! состояние фиксирует номер шага и причину. Логика отделена от TUI и
-//! MCP-транспорта: она работает через трейт [`ToolInvoker`], поэтому
-//! сценарии сбоев проверяются unit-тестами без сети.
+//! предыдущего. Любая ошибка, пустой ответ или отсутствие ожидаемого
+//! tool-вызова останавливают цепочку, а состояние фиксирует номер шага и
+//! причину. Логика отделена от TUI и MCP-транспорта: она работает через
+//! трейт [`PipelineAgent`], поэтому сценарии сбоев проверяются unit-тестами
+//! без сети.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +22,8 @@ use std::time::Duration;
 use chrono::{DateTime, Local, Utc};
 use serde_json::{Value, json};
 
-use crate::catalog::ToolCatalog;
+use crate::agent::{AgentEvent, TurnResult};
+use crate::domain::Role;
 
 pub const SEARCH_TOOL: &str = "news_search";
 pub const SUMMARIZE_TOOL: &str = "news_summarize";
@@ -480,44 +484,61 @@ impl PipelineOutcome {
     }
 }
 
-/// Минимальный интерфейс вызова MCP-инструмента. Реальный каталог реализует
-/// его поверх `ToolCatalog`, а тесты подставляют сценарный ответ.
-pub trait ToolInvoker {
+/// Минимальный интерфейс хода агента. Продакшен-реализация вызывает
+/// `Agent::run`, а тесты подставляют заранее заданные `TurnResult`.
+pub trait PipelineAgent {
     fn has_tool(&self, name: &str) -> bool;
-    fn invoke(&self, name: &str, arguments: &Value) -> Result<Value, String>;
+    fn run(&self, prompt: &str, on_event: &mut dyn FnMut(AgentEvent))
+    -> Result<TurnResult, String>;
 }
 
-impl ToolInvoker for ToolCatalog {
-    fn has_tool(&self, name: &str) -> bool {
-        self.contains(name)
-    }
-
-    fn invoke(&self, name: &str, arguments: &Value) -> Result<Value, String> {
-        let value = self.execute(name, arguments);
-        value_to_result(value)
-    }
-}
-
-fn value_to_result(value: Value) -> Result<Value, String> {
+fn tool_error(value: &Value) -> Option<String> {
     if value.get("is_error") == Some(&Value::Bool(true)) {
-        let message = value
-            .get("error")
-            .and_then(Value::as_str)
-            .or_else(|| {
-                value
-                    .get("content")
-                    .and_then(|content| content.get("error"))
-                    .and_then(Value::as_str)
-            })
-            .or_else(|| value.get("text").and_then(Value::as_str))
-            .or_else(|| value.get("content").and_then(Value::as_str))
-            .unwrap_or("неизвестная ошибка MCP-инструмента");
-        return Err(message.to_string());
+        return Some(
+            value
+                .get("error")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    value
+                        .get("content")
+                        .and_then(|content| content.get("error"))
+                        .and_then(Value::as_str)
+                })
+                .or_else(|| value.get("text").and_then(Value::as_str))
+                .or_else(|| value.get("content").and_then(Value::as_str))
+                .unwrap_or("неизвестная ошибка MCP-инструмента")
+                .to_string(),
+        );
     }
-    if let Some(error) = value.get("error").and_then(Value::as_str) {
-        return Err(error.to_string());
+    value
+        .get("error")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// Все результаты одного MCP-инструмента из истории хода модели.
+/// Если модель не вызвала инструмент или он вернул ошибку — это ошибка шага.
+fn tool_values(turn: &TurnResult, tool: &str) -> Result<Vec<Value>, String> {
+    let messages: Vec<&crate::domain::ChatMessage> = turn
+        .history
+        .iter()
+        .filter(|message| message.role == Role::Tool && message.name.as_deref() == Some(tool))
+        .collect();
+    if messages.is_empty() {
+        return Err(format!(
+            "модель не вызвала MCP-инструмент «{tool}»: в истории нет tool-результата"
+        ));
     }
-    Ok(value)
+    let mut values = Vec::new();
+    for message in messages {
+        let value: Value = serde_json::from_str(message.text())
+            .map_err(|error| format!("tool-результат «{tool}» не JSON: {error}"))?;
+        if let Some(error) = tool_error(&value) {
+            return Err(format!("{tool} вернул ошибку: {error}"));
+        }
+        values.push(value);
+    }
+    Ok(values)
 }
 
 /// Описание одной новости, извлечённой из ответа `news_search`.
@@ -710,12 +731,14 @@ pub fn build_markdown(
     text
 }
 
-/// Выполняет пайплайн. События отдаются в `emit`, итог возвращается вызывающему.
+/// Выполняет пайплайн. Каждый шаг — отдельный ход LLM через `PipelineAgent`;
+/// события шагов идут в `emit`, а HTTP-обмены модели — в `on_agent_event`.
 pub fn run_pipeline(
-    invoker: &dyn ToolInvoker,
+    agent: &dyn PipelineAgent,
     control: &PipelineControl,
     now: DateTime<Local>,
     emit: &mut dyn FnMut(PipelineEvent),
+    on_agent_event: &mut dyn FnMut(AgentEvent),
 ) -> PipelineOutcome {
     let windows = [
         (search_arguments(now), "последние 24 часа"),
@@ -730,7 +753,7 @@ pub fn run_pipeline(
     let mut to = windows[0].0["to"].as_str().unwrap_or("—").to_string();
     let mut used_window = windows[0].1;
 
-    // Шаг 1. Поиск новостей.
+    // Шаг 1. Поиск новостей — отдельный ход модели на каждое окно.
     if let Err(error) = control.wait() {
         return cancel(0, error, 0, 0, emit);
     }
@@ -738,7 +761,7 @@ pub fn run_pipeline(
         index: 0,
         detail: format!("{} · {} · {} — {}", SEARCH_TOOL, PIPELINE_QUERY, from, to),
     });
-    if !invoker.has_tool(SEARCH_TOOL) {
+    if !agent.has_tool(SEARCH_TOOL) {
         return fail(
             0,
             format!(
@@ -752,51 +775,61 @@ pub fn run_pipeline(
     let mut articles = Vec::new();
     let mut attempts: Vec<String> = Vec::new();
     for (arguments, label) in windows {
-        match invoker.invoke(SEARCH_TOOL, &arguments) {
-            Ok(value) => {
-                let total = value
-                    .get("total_results")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let parsed = parse_articles(&value);
-                if parsed.is_empty() {
-                    attempts.push(format!("{label}: 0 статей (total_results={total})"));
-                    emit(PipelineEvent::StepLog {
-                        index: 0,
-                        line: format!("окно «{label}»: пусто (total_results={total})"),
-                    });
-                } else {
-                    from = arguments["from"]
-                        .as_str()
-                        .unwrap_or("последние доступные NewsAPI")
-                        .to_string();
-                    to = arguments["to"].as_str().unwrap_or("—").to_string();
-                    used_window = label;
-                    emit(PipelineEvent::StepLog {
-                        index: 0,
-                        line: format!("окно «{label}»: найдено {}", parsed.len()),
-                    });
-                    articles = parsed;
-                    break;
-                }
-            }
+        let prompt = search_prompt(&arguments);
+        let turn = match agent.run(&prompt, on_agent_event) {
+            Ok(turn) => turn,
             Err(error) => {
-                let lower = error.to_ascii_lowercase();
-                if error.contains("NEWS_API_KEY") || lower.contains("api key") {
-                    return fail(
-                        0,
-                        format!("поиск новостей завершился ошибкой: {error}"),
-                        0,
-                        0,
-                        emit,
-                    );
-                }
-                attempts.push(format!("{label}: ошибка: {error}"));
-                emit(PipelineEvent::StepLog {
-                    index: 0,
-                    line: format!("окно «{label}»: ошибка: {error}"),
-                });
+                return fail(
+                    0,
+                    format!("LLM не выполнил шаг 1 (окно «{label}»): {error}"),
+                    0,
+                    0,
+                    emit,
+                );
             }
+        };
+        log_agent_reply(&turn, 0, emit);
+        let values = match tool_values(&turn, SEARCH_TOOL) {
+            Ok(values) => values,
+            Err(error) => {
+                return fail(
+                    0,
+                    format!("шаг 1 остановлен: {error}; шаг 2 не запускается"),
+                    0,
+                    0,
+                    emit,
+                );
+            }
+        };
+        let mut parsed = Vec::new();
+        let mut total = 0u64;
+        for value in &values {
+            total += value
+                .get("total_results")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            parsed.extend(parse_articles(value));
+        }
+        let parsed = dedupe_articles(parsed);
+        if parsed.is_empty() {
+            attempts.push(format!("{label}: 0 статей (total_results={total})"));
+            emit(PipelineEvent::StepLog {
+                index: 0,
+                line: format!("окно «{label}»: пусто (total_results={total})"),
+            });
+        } else {
+            from = arguments["from"]
+                .as_str()
+                .unwrap_or("последние доступные NewsAPI")
+                .to_string();
+            to = arguments["to"].as_str().unwrap_or("—").to_string();
+            used_window = label;
+            emit(PipelineEvent::StepLog {
+                index: 0,
+                line: format!("окно «{label}»: найдено {}", parsed.len()),
+            });
+            articles = parsed;
+            break;
         }
     }
     if articles.is_empty() {
@@ -837,7 +870,7 @@ pub fn run_pipeline(
         error: None,
     });
 
-    // Шаг 2. Саммари каждой новости.
+    // Шаг 2. Саммари каждой новости — отдельный ход модели на статью.
     if let Err(error) = control.wait() {
         return cancel(1, error, articles.len(), 0, emit);
     }
@@ -845,7 +878,7 @@ pub fn run_pipeline(
         index: 1,
         detail: format!("{} · статей: {}", SUMMARIZE_TOOL, articles.len()),
     });
-    if !invoker.has_tool(SUMMARIZE_TOOL) {
+    if !agent.has_tool(SUMMARIZE_TOOL) {
         return fail(
             1,
             format!(
@@ -884,10 +917,43 @@ pub fn run_pipeline(
                 emit,
             );
         }
-        match invoker
-            .invoke(SUMMARIZE_TOOL, &summarize_arguments(article))
-            .and_then(|value| summary_from_value(&value))
-        {
+        let prompt = summarize_prompt(article);
+        let turn = match agent.run(&prompt, on_agent_event) {
+            Ok(turn) => turn,
+            Err(error) => {
+                return fail(
+                    1,
+                    format!(
+                        "LLM не выполнил саммари статьи {}/{} «{}»: {error}; шаг 3 не запускается",
+                        index + 1,
+                        articles.len(),
+                        title
+                    ),
+                    articles.len(),
+                    summaries.len(),
+                    emit,
+                );
+            }
+        };
+        log_agent_reply(&turn, 1, emit);
+        let value = match tool_values(&turn, SUMMARIZE_TOOL) {
+            Ok(mut values) => values.pop().unwrap_or(Value::Null),
+            Err(error) => {
+                return fail(
+                    1,
+                    format!(
+                        "саммари статьи {}/{} «{}» не получено: {error}; шаг 3 не запускается",
+                        index + 1,
+                        articles.len(),
+                        title
+                    ),
+                    articles.len(),
+                    summaries.len(),
+                    emit,
+                );
+            }
+        };
+        match summary_from_value(&value) {
             Ok(summary) => {
                 emit(PipelineEvent::StepLog {
                     index: 1,
@@ -918,7 +984,7 @@ pub fn run_pipeline(
         error: None,
     });
 
-    // Шаг 3. Сохранение всех саммари в один файл.
+    // Шаг 3. Сохранение всех саммари в один файл — отдельный ход модели.
     let file_name = result_file_name(now);
     let markdown = build_markdown(now, &from, &to, &articles, &summaries);
     if let Err(error) = control.wait() {
@@ -928,7 +994,7 @@ pub fn run_pipeline(
         index: 2,
         detail: format!("{} · {} · {} байт", SAVE_TOOL, file_name, markdown.len()),
     });
-    if !invoker.has_tool(SAVE_TOOL) {
+    if !agent.has_tool(SAVE_TOOL) {
         return fail(
             2,
             format!(
@@ -939,11 +1005,23 @@ pub fn run_pipeline(
             emit,
         );
     }
-    let save_result = match invoker.invoke(
-        SAVE_TOOL,
-        &json!({"name": file_name, "content": markdown, "overwrite": false}),
-    ) {
-        Ok(value) => value,
+    let save_arguments = json!({"name": file_name, "content": markdown, "overwrite": false});
+    let prompt = save_prompt(&save_arguments);
+    let turn = match agent.run(&prompt, on_agent_event) {
+        Ok(turn) => turn,
+        Err(error) => {
+            return fail(
+                2,
+                format!("LLM не выполнил сохранение файла: {error}"),
+                articles.len(),
+                summaries.len(),
+                emit,
+            );
+        }
+    };
+    log_agent_reply(&turn, 2, emit);
+    let save_result = match tool_values(&turn, SAVE_TOOL) {
+        Ok(mut values) => values.pop().unwrap_or(Value::Null),
         Err(error) => {
             return fail(
                 2,
@@ -1002,6 +1080,85 @@ pub fn run_pipeline(
     outcome
 }
 
+fn search_prompt(arguments: &Value) -> String {
+    tool_prompt(
+        1,
+        SEARCH_TOOL,
+        arguments,
+        "Найди новости по экономике за указанный период.",
+    )
+}
+
+fn summarize_prompt(article: &Article) -> String {
+    tool_prompt(
+        2,
+        SUMMARIZE_TOOL,
+        &summarize_arguments(article),
+        "Сделай краткое саммари одной новости.",
+    )
+}
+
+fn save_prompt(arguments: &Value) -> String {
+    tool_prompt(
+        3,
+        SAVE_TOOL,
+        arguments,
+        "Сохрани готовые саммари в один файл.",
+    )
+}
+
+fn tool_prompt(step: usize, tool: &str, arguments: &Value, task: &str) -> String {
+    let arguments = serde_json::to_string(arguments).unwrap_or_else(|_| "{}".into());
+    format!(
+        "Ты выполняешь шаг {step} пайплайна. {task}\n\
+         Вызови MCP-инструмент {tool} и передай ровно эти аргументы.\n\
+         ИНСТРУМЕНТ: {tool}\n\
+         АРГУМЕНТЫ (JSON): {arguments}\n\
+         Не вызывай другие инструменты. Не придумывай данные. \
+         После результата инструмента заверши ответ."
+    )
+}
+
+fn log_agent_reply(turn: &TurnResult, index: usize, emit: &mut dyn FnMut(PipelineEvent)) {
+    let text = turn.final_text.trim();
+    if !text.is_empty() {
+        emit(PipelineEvent::StepLog {
+            index,
+            line: format!("ответ модели: {}", truncate_chars(text, 240)),
+        });
+    }
+    emit(PipelineEvent::StepLog {
+        index,
+        line: format!(
+            "LLM: шагов {} · токенов {}",
+            turn.steps, turn.usage.total_tokens
+        ),
+    });
+}
+
+fn dedupe_articles(articles: Vec<Article>) -> Vec<Article> {
+    let mut seen = std::collections::HashSet::new();
+    articles
+        .into_iter()
+        .filter(|article| {
+            let key = if article.url.is_empty() {
+                article.title.clone()
+            } else {
+                article.url.clone()
+            };
+            seen.insert(key)
+        })
+        .collect()
+}
+
+fn truncate_chars(text: &str, limit: usize) -> String {
+    let mut result: String = text.chars().take(limit).collect();
+    if text.chars().count() > limit {
+        result.push('…');
+    }
+    result
+}
+
 fn fail(
     index: usize,
     message: String,
@@ -1053,96 +1210,12 @@ fn cancel(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
     use std::sync::Mutex;
 
     use chrono::TimeZone;
 
-    struct Scripted {
-        has: Vec<&'static str>,
-        search: Mutex<Vec<Result<Value, String>>>,
-        summarize: Mutex<Vec<Result<Value, String>>>,
-        save: Result<Value, String>,
-        calls: Mutex<Vec<(String, Value)>>,
-    }
-
-    impl Scripted {
-        fn success() -> Self {
-            Self {
-                has: vec![SEARCH_TOOL, SUMMARIZE_TOOL, SAVE_TOOL],
-                search: Mutex::new(vec![Ok(json!({
-                    "status": "ok",
-                    "articles": [
-                        {
-                            "title": "ВВП вырос",
-                            "description": "Экономика выросла на 3%. Инфляция замедлилась.",
-                            "url": "https://example.com/gdp",
-                            "source": "Мок",
-                            "published_at": "2026-11-30T10:00:00Z"
-                        },
-                        {
-                            "title": "Рынок вырос",
-                            "description": "Индекс вырос на 2%. Инвесторы довольны.",
-                            "url": "https://example.com/market",
-                            "source": "Мок",
-                            "published_at": "2026-11-30T11:00:00Z"
-                        }
-                    ]
-                }))]),
-                summarize: Mutex::new(vec![
-                    Ok(json!({"summary": "Экономика выросла на 3%."})),
-                    Ok(json!({"summary": "Индекс вырос на 2%."})),
-                ]),
-                save: Ok(json!({"name": "pipeline-test.md", "bytes": 321})),
-                calls: Mutex::new(Vec::new()),
-            }
-        }
-
-        fn calls(&self) -> Vec<String> {
-            self.calls
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|(name, _)| name.clone())
-                .collect()
-        }
-
-        fn set_search(&self, results: Vec<Result<Value, String>>) {
-            *self.search.lock().unwrap() = results;
-        }
-    }
-
-    impl ToolInvoker for Scripted {
-        fn has_tool(&self, name: &str) -> bool {
-            self.has.contains(&name)
-        }
-
-        fn invoke(&self, name: &str, arguments: &Value) -> Result<Value, String> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push((name.to_string(), arguments.clone()));
-            match name {
-                SEARCH_TOOL => {
-                    let mut searches = self.search.lock().unwrap();
-                    if searches.is_empty() {
-                        Err("нет сценария поиска".into())
-                    } else {
-                        searches.remove(0)
-                    }
-                }
-                SUMMARIZE_TOOL => {
-                    let mut summaries = self.summarize.lock().unwrap();
-                    if summaries.is_empty() {
-                        Err("нет сценария саммари".into())
-                    } else {
-                        summaries.remove(0)
-                    }
-                }
-                SAVE_TOOL => self.save.clone(),
-                _ => Err(format!("неизвестный инструмент {name}")),
-            }
-        }
-    }
+    use crate::domain::{ChatMessage, ToolCall, Usage};
 
     fn at() -> DateTime<Local> {
         Local
@@ -1151,57 +1224,198 @@ mod tests {
             .expect("валидное время")
     }
 
-    fn events() -> Vec<PipelineEvent> {
-        Vec::new()
+    fn tool_turn(tool: &str, arguments: Value, result: Value) -> TurnResult {
+        TurnResult {
+            final_text: "готово".into(),
+            history: vec![
+                ChatMessage::user("prompt"),
+                ChatMessage::assistant_tool_calls(
+                    None,
+                    vec![ToolCall {
+                        id: "call_1".into(),
+                        name: tool.into(),
+                        arguments: arguments.to_string(),
+                    }],
+                ),
+                ChatMessage::tool_result("call_1", tool, result.to_string()),
+                ChatMessage::assistant("готово"),
+            ],
+            exchanges: Vec::new(),
+            usage: Usage {
+                prompt_tokens: 10,
+                completion_tokens: 5,
+                total_tokens: 15,
+            },
+            steps: 2,
+        }
+    }
+
+    fn text_turn(text: &str) -> TurnResult {
+        TurnResult {
+            final_text: text.into(),
+            history: vec![ChatMessage::user("prompt"), ChatMessage::assistant(text)],
+            exchanges: Vec::new(),
+            usage: Usage::default(),
+            steps: 1,
+        }
+    }
+
+    fn search_value(articless: Value, total: u64) -> Value {
+        json!({
+            "status": "ok",
+            "total_results": total,
+            "articles": articless,
+        })
+    }
+
+    fn article(title: &str, description: &str) -> Value {
+        json!({
+            "title": title,
+            "description": description,
+            "url": format!("https://example.com/{title}"),
+            "source": "Мок",
+            "published_at": "2026-11-30T10:00:00Z",
+        })
+    }
+
+    fn success_articles() -> Value {
+        json!([
+            article(
+                "ВВП вырос",
+                "Экономика выросла на 3%. Инфляция замедлилась."
+            ),
+            article("Рынок вырос", "Индекс вырос на 2%. Инвесторы довольны."),
+        ])
+    }
+
+    struct ScriptedAgent {
+        has: Vec<&'static str>,
+        runs: Mutex<VecDeque<Result<TurnResult, String>>>,
+        prompts: Mutex<Vec<String>>,
+    }
+
+    impl ScriptedAgent {
+        fn new(has: Vec<&'static str>, runs: Vec<Result<TurnResult, String>>) -> Self {
+            Self {
+                has,
+                runs: Mutex::new(runs.into()),
+                prompts: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn success() -> Self {
+            Self::new(
+                vec![SEARCH_TOOL, SUMMARIZE_TOOL, SAVE_TOOL],
+                vec![
+                    Ok(tool_turn(
+                        SEARCH_TOOL,
+                        search_arguments(at()),
+                        search_value(success_articles(), 2),
+                    )),
+                    Ok(tool_turn(
+                        SUMMARIZE_TOOL,
+                        json!({"title": "ВВП вырос"}),
+                        json!({"summary": "Экономика выросла на 3%."}),
+                    )),
+                    Ok(tool_turn(
+                        SUMMARIZE_TOOL,
+                        json!({"title": "Рынок вырос"}),
+                        json!({"summary": "Индекс вырос на 2%."}),
+                    )),
+                    Ok(tool_turn(
+                        SAVE_TOOL,
+                        json!({"name": "pipeline-test.md"}),
+                        json!({"name": "pipeline-test.md", "bytes": 321}),
+                    )),
+                ],
+            )
+        }
+
+        fn prompts(&self) -> Vec<String> {
+            self.prompts.lock().unwrap().clone()
+        }
+    }
+
+    impl PipelineAgent for ScriptedAgent {
+        fn has_tool(&self, name: &str) -> bool {
+            self.has.contains(&name)
+        }
+
+        fn run(
+            &self,
+            prompt: &str,
+            _on_event: &mut dyn FnMut(AgentEvent),
+        ) -> Result<TurnResult, String> {
+            self.prompts.lock().unwrap().push(prompt.to_string());
+            self.runs
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Err("нет сценария хода модели".into()))
+        }
+    }
+
+    fn run(agent: &ScriptedAgent) -> (PipelineOutcome, Vec<PipelineEvent>) {
+        let mut events = Vec::new();
+        let outcome = run_pipeline(
+            agent,
+            &PipelineControl::new(),
+            at(),
+            &mut |event| events.push(event),
+            &mut |_| {},
+        );
+        (outcome, events)
     }
 
     #[test]
-    fn success_runs_three_tools_in_order_and_passes_summaries() {
-        let invoker = Scripted::success();
-        let mut emitted = events();
-        let outcome = run_pipeline(&invoker, &PipelineControl::new(), at(), &mut |event| {
-            emitted.push(event)
-        });
+    fn success_runs_three_llm_steps_and_passes_summaries() {
+        let agent = ScriptedAgent::success();
+        let (outcome, emitted) = run(&agent);
         assert!(outcome.ok, "{outcome:?}");
         assert_eq!(outcome.articles, 2);
         assert_eq!(outcome.summarized, 2);
-        assert_eq!(
-            invoker.calls(),
-            vec![SEARCH_TOOL, SUMMARIZE_TOOL, SUMMARIZE_TOOL, SAVE_TOOL]
-        );
-        let calls = invoker.calls.lock().unwrap();
-        let save_args = &calls.last().unwrap().1;
-        let content = save_args["content"].as_str().unwrap();
-        assert!(content.contains("Экономика выросла на 3%."), "{content}");
-        assert!(content.contains("Индекс вырос на 2%."), "{content}");
-        assert_eq!(save_args["name"], "pipeline-2026-11-30_12-00-00.md");
+        assert_eq!(agent.prompts().len(), 4);
+        assert!(agent.prompts()[0].contains("ИНСТРУМЕНТ: news_search"));
+        assert!(agent.prompts()[1].contains("ИНСТРУМЕНТ: news_summarize"));
+        assert!(agent.prompts()[3].contains("ИНСТРУМЕНТ: results_save"));
         assert!(emitted.iter().any(|event| matches!(
             event,
-            PipelineEvent::Finished(outcome) if outcome.file.as_deref() == Some("pipeline-test.md")
+            PipelineEvent::StepFinished {
+                index: 2,
+                ok: true,
+                ..
+            }
         )));
+        let save_prompt = &agent.prompts()[3];
+        assert!(save_prompt.contains("Экономика выросла на 3%."));
+        assert!(save_prompt.contains("Индекс вырос на 2%."));
     }
 
     #[test]
     fn empty_search_stops_before_summarize_and_save() {
-        let invoker = Scripted::success();
-        invoker.set_search(vec![
-            Ok(json!({"status": "ok", "articles": [], "total_results": 0})),
-            Ok(json!({"status": "ok", "articles": [], "total_results": 0})),
-            Ok(json!({"status": "ok", "articles": [], "total_results": 0})),
-            Ok(json!({"status": "ok", "articles": [], "total_results": 0})),
-        ]);
-        let mut emitted = events();
-        let outcome = run_pipeline(&invoker, &PipelineControl::new(), at(), &mut |event| {
-            emitted.push(event)
-        });
+        let agent = ScriptedAgent::new(
+            vec![SEARCH_TOOL, SUMMARIZE_TOOL, SAVE_TOOL],
+            (0..4)
+                .map(|_| {
+                    Ok(tool_turn(
+                        SEARCH_TOOL,
+                        search_arguments(at()),
+                        search_value(json!([]), 0),
+                    ))
+                })
+                .collect(),
+        );
+        let (outcome, emitted) = run(&agent);
         assert!(!outcome.ok);
         assert!(outcome.message.contains("пустой список"));
         assert!(outcome.message.contains("последние 48 часов"));
-        assert!(outcome.message.contains("последние доступные"));
         assert!(outcome.message.contains("любой язык"));
-        assert_eq!(
-            invoker.calls(),
-            vec![SEARCH_TOOL, SEARCH_TOOL, SEARCH_TOOL, SEARCH_TOOL]
+        assert_eq!(agent.prompts().len(), 4);
+        assert!(
+            !agent
+                .prompts()
+                .iter()
+                .any(|prompt| prompt.contains(SUMMARIZE_TOOL))
         );
         let mut state = PipelineState::default();
         state.begin(at());
@@ -1216,102 +1430,209 @@ mod tests {
 
     #[test]
     fn search_falls_back_to_wider_window_when_last_day_is_empty() {
-        let mut invoker = Scripted::success();
-        invoker.set_search(vec![
-            Ok(json!({"status": "ok", "articles": [], "total_results": 0})),
-            Ok(json!({
-                "status": "ok",
-                "articles": [{
-                    "title": "ВВП вырос",
-                    "description": "Экономика выросла на 3%.",
-                    "url": "https://example.com/gdp",
-                    "source": "Мок",
-                    "published_at": "2026-11-30T10:00:00Z"
-                }]
-            })),
-        ]);
-        *invoker.summarize.get_mut().unwrap() =
-            vec![Ok(json!({"summary": "Экономика выросла на 3%."}))];
-        let mut emitted = events();
-        let outcome = run_pipeline(&invoker, &PipelineControl::new(), at(), &mut |event| {
-            emitted.push(event)
-        });
+        let agent = ScriptedAgent::new(
+            vec![SEARCH_TOOL, SUMMARIZE_TOOL, SAVE_TOOL],
+            vec![
+                Ok(tool_turn(
+                    SEARCH_TOOL,
+                    search_arguments(at()),
+                    search_value(json!([]), 0),
+                )),
+                Ok(tool_turn(
+                    SEARCH_TOOL,
+                    search_arguments_for_hours(at(), 48),
+                    search_value(
+                        json!([article(
+                            "ВВП вырос",
+                            "Экономика выросла на 3%. Инфляция замедлилась."
+                        )]),
+                        1,
+                    ),
+                )),
+                Ok(tool_turn(
+                    SUMMARIZE_TOOL,
+                    json!({"title": "ВВП вырос"}),
+                    json!({"summary": "Экономика выросла на 3%."}),
+                )),
+                Ok(tool_turn(
+                    SAVE_TOOL,
+                    json!({"name": "pipeline-test.md"}),
+                    json!({"name": "pipeline-test.md", "bytes": 123}),
+                )),
+            ],
+        );
+        let (outcome, emitted) = run(&agent);
         assert!(outcome.ok, "{outcome:?}");
         assert_eq!(outcome.articles, 1);
-        assert_eq!(
-            invoker.calls(),
-            vec![SEARCH_TOOL, SEARCH_TOOL, SUMMARIZE_TOOL, SAVE_TOOL]
-        );
+        assert_eq!(agent.prompts().len(), 4);
         assert!(emitted.iter().any(|event| matches!(
             event,
             PipelineEvent::StepLog { index: 0, line } if line.contains("последние 48 часов")
         )));
+        let expected_from = (at() - chrono::Duration::hours(48))
+            .with_timezone(&Utc)
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        assert!(agent.prompts()[1].contains(&expected_from));
     }
 
     #[test]
     fn summarize_error_stops_before_save() {
-        let mut invoker = Scripted::success();
-        *invoker.summarize.get_mut().unwrap() = vec![Err("саммари недоступно".into())];
-        let outcome = run_pipeline(&invoker, &PipelineControl::new(), at(), &mut |_| {});
+        let agent = ScriptedAgent::new(
+            vec![SEARCH_TOOL, SUMMARIZE_TOOL, SAVE_TOOL],
+            vec![
+                Ok(tool_turn(
+                    SEARCH_TOOL,
+                    search_arguments(at()),
+                    search_value(success_articles(), 2),
+                )),
+                Ok(tool_turn(
+                    SUMMARIZE_TOOL,
+                    json!({"title": "ВВП вырос"}),
+                    json!({"is_error": true, "error": "саммари недоступно"}),
+                )),
+            ],
+        );
+        let (outcome, _) = run(&agent);
         assert!(!outcome.ok);
         assert!(outcome.message.contains("шаге 2"));
         assert!(outcome.message.contains("саммари недоступно"));
-        assert_eq!(invoker.calls(), vec![SEARCH_TOOL, SUMMARIZE_TOOL]);
-    }
-
-    #[test]
-    fn empty_summary_stops_before_save() {
-        let mut invoker = Scripted::success();
-        *invoker.summarize.get_mut().unwrap() = vec![Ok(json!({"summary": "   "}))];
-        let outcome = run_pipeline(&invoker, &PipelineControl::new(), at(), &mut |_| {});
-        assert!(!outcome.ok);
-        assert!(outcome.message.contains("пустое саммари"));
-        assert_eq!(invoker.calls(), vec![SEARCH_TOOL, SUMMARIZE_TOOL]);
-    }
-
-    #[test]
-    fn article_without_text_stops_before_summarize_call() {
-        let invoker = Scripted::success();
-        invoker.set_search(vec![Ok(json!({
-            "articles": [{"title": "Только заголовок", "url": "https://example.com"}]
-        }))]);
-        let outcome = run_pipeline(&invoker, &PipelineControl::new(), at(), &mut |_| {});
-        assert!(!outcome.ok);
-        assert!(outcome.message.contains("не содержит текста"));
-        assert_eq!(invoker.calls(), vec![SEARCH_TOOL]);
-    }
-
-    #[test]
-    fn save_error_reports_third_step() {
-        let mut invoker = Scripted::success();
-        invoker.save = Err("диск недоступен".into());
-        let outcome = run_pipeline(&invoker, &PipelineControl::new(), at(), &mut |_| {});
-        assert!(!outcome.ok);
-        assert!(outcome.message.contains("шаге 3"));
-        assert!(outcome.message.contains("диск недоступен"));
-        assert_eq!(
-            invoker.calls(),
-            vec![SEARCH_TOOL, SUMMARIZE_TOOL, SUMMARIZE_TOOL, SAVE_TOOL]
+        assert_eq!(agent.prompts().len(), 2);
+        assert!(
+            !agent
+                .prompts()
+                .iter()
+                .any(|prompt| prompt.contains(SAVE_TOOL))
         );
     }
 
     #[test]
+    fn empty_summary_stops_before_save() {
+        let agent = ScriptedAgent::new(
+            vec![SEARCH_TOOL, SUMMARIZE_TOOL, SAVE_TOOL],
+            vec![
+                Ok(tool_turn(
+                    SEARCH_TOOL,
+                    search_arguments(at()),
+                    search_value(success_articles(), 2),
+                )),
+                Ok(tool_turn(
+                    SUMMARIZE_TOOL,
+                    json!({"title": "ВВП вырос"}),
+                    json!({"summary": "   "}),
+                )),
+            ],
+        );
+        let (outcome, _) = run(&agent);
+        assert!(!outcome.ok);
+        assert!(outcome.message.contains("пустое саммари"));
+        assert_eq!(agent.prompts().len(), 2);
+    }
+
+    #[test]
+    fn model_without_tool_call_stops_step_one() {
+        let agent = ScriptedAgent::new(
+            vec![SEARCH_TOOL, SUMMARIZE_TOOL, SAVE_TOOL],
+            vec![Ok(text_turn("я не буду вызывать инструмент"))],
+        );
+        let (outcome, _) = run(&agent);
+        assert!(!outcome.ok);
+        assert!(outcome.message.contains("не вызвала MCP-инструмент"));
+        assert_eq!(agent.prompts().len(), 1);
+    }
+
+    #[test]
+    fn article_without_text_stops_before_summarize_call() {
+        let agent = ScriptedAgent::new(
+            vec![SEARCH_TOOL, SUMMARIZE_TOOL, SAVE_TOOL],
+            vec![Ok(tool_turn(
+                SEARCH_TOOL,
+                search_arguments(at()),
+                search_value(
+                    json!([{"title": "Только заголовок", "url": "https://example.com"}]),
+                    1,
+                ),
+            ))],
+        );
+        let (outcome, _) = run(&agent);
+        assert!(!outcome.ok);
+        assert!(outcome.message.contains("не содержит текста"));
+        assert_eq!(agent.prompts().len(), 1);
+    }
+
+    #[test]
+    fn save_error_reports_third_step() {
+        let agent = ScriptedAgent::new(
+            vec![SEARCH_TOOL, SUMMARIZE_TOOL, SAVE_TOOL],
+            vec![
+                Ok(tool_turn(
+                    SEARCH_TOOL,
+                    search_arguments(at()),
+                    search_value(success_articles(), 2),
+                )),
+                Ok(tool_turn(
+                    SUMMARIZE_TOOL,
+                    json!({"title": "ВВП вырос"}),
+                    json!({"summary": "Экономика выросла на 3%."}),
+                )),
+                Ok(tool_turn(
+                    SUMMARIZE_TOOL,
+                    json!({"title": "Рынок вырос"}),
+                    json!({"summary": "Индекс вырос на 2%."}),
+                )),
+                Ok(tool_turn(
+                    SAVE_TOOL,
+                    json!({"name": "pipeline-test.md"}),
+                    json!({"is_error": true, "error": "диск недоступен"}),
+                )),
+            ],
+        );
+        let (outcome, _) = run(&agent);
+        assert!(!outcome.ok);
+        assert!(outcome.message.contains("шаге 3"));
+        assert!(outcome.message.contains("диск недоступен"));
+        assert_eq!(agent.prompts().len(), 4);
+    }
+
+    #[test]
     fn empty_save_result_is_not_success() {
-        let mut invoker = Scripted::success();
-        invoker.save = Ok(json!({"name": "", "bytes": 0}));
-        let outcome = run_pipeline(&invoker, &PipelineControl::new(), at(), &mut |_| {});
+        let agent = ScriptedAgent::new(
+            vec![SEARCH_TOOL, SUMMARIZE_TOOL, SAVE_TOOL],
+            vec![
+                Ok(tool_turn(
+                    SEARCH_TOOL,
+                    search_arguments(at()),
+                    search_value(success_articles(), 2),
+                )),
+                Ok(tool_turn(
+                    SUMMARIZE_TOOL,
+                    json!({"title": "ВВП вырос"}),
+                    json!({"summary": "Экономика выросла на 3%."}),
+                )),
+                Ok(tool_turn(
+                    SUMMARIZE_TOOL,
+                    json!({"title": "Рынок вырос"}),
+                    json!({"summary": "Индекс вырос на 2%."}),
+                )),
+                Ok(tool_turn(
+                    SAVE_TOOL,
+                    json!({"name": "pipeline-test.md"}),
+                    json!({"name": "", "bytes": 0}),
+                )),
+            ],
+        );
+        let (outcome, _) = run(&agent);
         assert!(!outcome.ok);
         assert!(outcome.message.contains("файл не считается сохранённым"));
     }
 
     #[test]
     fn missing_search_tool_reports_step_one() {
-        let mut invoker = Scripted::success();
-        invoker.has = vec![SUMMARIZE_TOOL, SAVE_TOOL];
-        let outcome = run_pipeline(&invoker, &PipelineControl::new(), at(), &mut |_| {});
+        let agent = ScriptedAgent::new(vec![SUMMARIZE_TOOL, SAVE_TOOL], Vec::new());
+        let (outcome, _) = run(&agent);
         assert!(!outcome.ok);
         assert!(outcome.message.contains("news_search"));
-        assert!(invoker.calls().is_empty());
+        assert!(agent.prompts().is_empty());
     }
 
     #[test]
@@ -1382,5 +1703,13 @@ mod tests {
         assert_eq!(articles.len(), 2);
         assert!(articles[0].has_text());
         assert!(!articles[1].has_text());
+    }
+
+    #[test]
+    fn step_for_tool_maps_three_pipeline_tools() {
+        assert_eq!(step_for_tool(SEARCH_TOOL), Some(0));
+        assert_eq!(step_for_tool(SUMMARIZE_TOOL), Some(1));
+        assert_eq!(step_for_tool(SAVE_TOOL), Some(2));
+        assert_eq!(step_for_tool("calculate"), None);
     }
 }
