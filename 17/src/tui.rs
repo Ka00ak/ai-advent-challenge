@@ -8,7 +8,10 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MouseEventKind,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -88,6 +91,40 @@ enum McpField {
     Label,
     Command,
     Args,
+}
+
+/// Фокус на вкладке MCP: список серверов или одна из нижних панелей.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpFocus {
+    List,
+    Tools,
+    Config,
+}
+
+impl McpFocus {
+    fn next(self) -> Self {
+        match self {
+            McpFocus::List => McpFocus::Tools,
+            McpFocus::Tools => McpFocus::Config,
+            McpFocus::Config => McpFocus::List,
+        }
+    }
+
+    fn previous(self) -> Self {
+        match self {
+            McpFocus::List => McpFocus::Config,
+            McpFocus::Tools => McpFocus::List,
+            McpFocus::Config => McpFocus::Tools,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            McpFocus::List => "список серверов",
+            McpFocus::Tools => "инструменты",
+            McpFocus::Config => "конфигурация",
+        }
+    }
 }
 
 impl McpField {
@@ -196,6 +233,8 @@ pub struct App {
     pub api_scroll: u16,
     pub mcp_selection: usize,
     pub mcp_scroll: u16,
+    pub mcp_config_scroll: u16,
+    pub mcp_focus: McpFocus,
     mcp_form: Option<McpForm>,
     pub mcp_delete_confirm: bool,
     pub should_quit: bool,
@@ -225,6 +264,8 @@ impl App {
             api_scroll: 0,
             mcp_selection: 0,
             mcp_scroll: 0,
+            mcp_config_scroll: 0,
+            mcp_focus: McpFocus::List,
             mcp_form: None,
             mcp_delete_confirm: false,
             should_quit: false,
@@ -241,6 +282,27 @@ impl App {
             self.mcp_selection = 0;
         } else {
             self.mcp_selection = self.mcp_selection.min(self.servers.len() - 1);
+        }
+    }
+
+    /// Прокрутка нижней панели вкладки MCP. Когда фокус на списке,
+    /// PgUp/PgDn по-прежнему прокручивают инструменты.
+    fn scroll_mcp_detail(&mut self, delta: i32) {
+        let scroll = match self.mcp_focus {
+            McpFocus::List | McpFocus::Tools => &mut self.mcp_scroll,
+            McpFocus::Config => &mut self.mcp_config_scroll,
+        };
+        if delta < 0 {
+            *scroll = scroll.saturating_sub(delta.unsigned_abs().min(u16::MAX as u32) as u16);
+        } else {
+            *scroll = scroll.saturating_add(delta.min(u16::MAX as i32) as u16);
+        }
+    }
+
+    fn set_mcp_detail_scroll(&mut self, value: u16) {
+        match self.mcp_focus {
+            McpFocus::List | McpFocus::Tools => self.mcp_scroll = value,
+            McpFocus::Config => self.mcp_config_scroll = value,
         }
     }
 
@@ -305,6 +367,7 @@ impl App {
             }
             Tab::Mcp => {
                 self.mcp_scroll = 0;
+                self.mcp_config_scroll = 0;
                 self.mcp_delete_confirm = false;
                 self.status = "MCP-вкладка".into();
             }
@@ -332,21 +395,25 @@ pub fn run(
     let (tx, rx) = mpsc::channel();
     enable_raw_mode().map_err(|error| error.to_string())?;
     let mut out = stdout();
-    execute!(out, EnterAlternateScreen).map_err(|error| error.to_string())?;
+    execute!(out, EnterAlternateScreen, EnableMouseCapture).map_err(|error| error.to_string())?;
     let backend = CrosstermBackend::new(out);
     let mut terminal = Terminal::new(backend).map_err(|error| error.to_string())?;
 
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = disable_raw_mode();
-        let _ = execute!(stdout(), LeaveAlternateScreen);
+        let _ = execute!(stdout(), LeaveAlternateScreen, DisableMouseCapture);
         previous_hook(info);
     }));
 
     let result = event_loop(&mut terminal, &mut app, &tx, &rx, api_key);
 
     let _ = disable_raw_mode();
-    let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen);
+    let _ = execute!(
+        terminal.backend_mut(),
+        LeaveAlternateScreen,
+        DisableMouseCapture
+    );
     let _ = terminal.show_cursor();
     let _ = std::panic::take_hook();
     result
@@ -421,6 +488,7 @@ fn event_loop(
                     }
                     Action::None => {}
                 },
+                Event::Mouse(mouse) => handle_mouse(app, mouse.kind),
                 Event::Resize(_, _) => {}
                 _ => {}
             }
@@ -637,24 +705,64 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
     Action::None
 }
 
+/// Колесо мыши: прокручивает активную область текущей вкладки.
+fn handle_mouse(app: &mut App, kind: MouseEventKind) {
+    let (up, lines) = match kind {
+        MouseEventKind::ScrollUp => (true, 3u16),
+        MouseEventKind::ScrollDown => (false, 3u16),
+        _ => return,
+    };
+    match app.tab {
+        Tab::Chat => {
+            app.chat_follow = false;
+            app.chat_scroll = if up {
+                app.chat_scroll.saturating_sub(lines)
+            } else {
+                app.chat_scroll.saturating_add(lines)
+            };
+        }
+        Tab::Api => {
+            app.api_scroll = if up {
+                app.api_scroll.saturating_sub(lines)
+            } else {
+                app.api_scroll.saturating_add(lines)
+            };
+        }
+        Tab::Mcp => {
+            let delta = lines as i32;
+            app.scroll_mcp_detail(if up { -delta } else { delta });
+        }
+    }
+}
+
 fn handle_mcp_key(app: &mut App, key: KeyEvent) -> Action {
     match key.code {
-        KeyCode::Up => {
+        KeyCode::Up if app.mcp_focus == McpFocus::List => {
             app.mcp_selection = app.mcp_selection.saturating_sub(1);
             app.mcp_scroll = 0;
             app.mcp_delete_confirm = false;
         }
-        KeyCode::Down => {
+        KeyCode::Down if app.mcp_focus == McpFocus::List => {
             if app.mcp_selection + 1 < app.servers.len() {
                 app.mcp_selection += 1;
             }
             app.mcp_scroll = 0;
             app.mcp_delete_confirm = false;
         }
-        KeyCode::PageUp => app.mcp_scroll = app.mcp_scroll.saturating_sub(10),
-        KeyCode::PageDown => app.mcp_scroll = app.mcp_scroll.saturating_add(10),
-        KeyCode::Home => app.mcp_scroll = 0,
-        KeyCode::End => app.mcp_scroll = u16::MAX,
+        KeyCode::Up => app.scroll_mcp_detail(-1),
+        KeyCode::Down => app.scroll_mcp_detail(1),
+        KeyCode::Tab => {
+            app.mcp_focus = app.mcp_focus.next();
+            app.status = format!("фокус: {}", app.mcp_focus.title());
+        }
+        KeyCode::BackTab => {
+            app.mcp_focus = app.mcp_focus.previous();
+            app.status = format!("фокус: {}", app.mcp_focus.title());
+        }
+        KeyCode::PageUp => app.scroll_mcp_detail(-10),
+        KeyCode::PageDown => app.scroll_mcp_detail(10),
+        KeyCode::Home => app.set_mcp_detail_scroll(0),
+        KeyCode::End => app.set_mcp_detail_scroll(u16::MAX),
         KeyCode::Char('a') => {
             app.mcp_form = Some(McpForm::new());
             app.mcp_delete_confirm = false;
@@ -705,9 +813,14 @@ fn handle_mcp_key(app: &mut App, key: KeyEvent) -> Action {
             }
             app.mcp_delete_confirm = false;
         }
-        KeyCode::Char('n') | KeyCode::Esc => {
+        KeyCode::Char('n') if app.mcp_delete_confirm => {
             app.mcp_delete_confirm = false;
             app.status = "удаление отменено".into();
+        }
+        KeyCode::Esc => {
+            app.mcp_delete_confirm = false;
+            app.mcp_focus = McpFocus::List;
+            app.status = "фокус: список серверов".into();
         }
         KeyCode::Enter => {
             let Some(entry) = app.servers.entry(app.mcp_selection) else {
@@ -951,7 +1064,7 @@ fn draw_input(frame: &mut ratatui::Frame, area: Rect, app: &App) {
             ),
             Tab::Mcp => (
                 " MCP-серверы ",
-                "Enter — подключить/отключить · a — добавить · d — удалить",
+                "Enter — подключить/отключить · a — добавить · d — удалить · Tab — фокус и прокрутка",
             ),
             Tab::Chat => unreachable!(),
         };
@@ -1177,18 +1290,20 @@ fn draw_api_details(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
         ApiSide::Request => Some(exchange.request.clone()),
         ApiSide::Response => exchange.response.clone(),
     };
-    let body = match body_value {
-        Some(value) => serde_json::to_string_pretty(&value)
-            .unwrap_or_else(|error| format!("не удалось сериализовать JSON: {error}")),
+    let lines: Vec<Line<'static>> = match body_value {
+        Some(value) => {
+            let body = serde_json::to_string_pretty(&value)
+                .unwrap_or_else(|error| format!("не удалось сериализовать JSON: {error}"));
+            highlight_json_text(&body)
+        }
         None => exchange
             .error
             .clone()
-            .unwrap_or_else(|| "Тело ответа не сохранено.".into()),
+            .unwrap_or_else(|| "Тело ответа не сохранено.".into())
+            .lines()
+            .map(|line| Line::from(line.to_string()))
+            .collect(),
     };
-    let lines: Vec<Line<'static>> = body
-        .lines()
-        .map(|line| Line::from(line.to_string()))
-        .collect();
     let block = Block::default()
         .borders(Borders::ALL)
         .title(match app.api_side {
@@ -1274,13 +1389,17 @@ fn draw_mcp_list(frame: &mut ratatui::Frame, area: Rect, app: &App) {
     let block = Block::default()
         .borders(Borders::ALL)
         .title(" MCP-серверы ")
-        .border_style(Style::default().fg(Color::Cyan));
+        .border_style(pane_border_style(app.mcp_focus == McpFocus::List));
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
 fn draw_mcp_details(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
     let entry = app.servers.entry(app.mcp_selection).cloned();
     let Some(entry) = entry else {
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(4), Constraint::Min(4)])
+            .split(area);
         let block = Block::default().borders(Borders::ALL).title(" Сервер ");
         frame.render_widget(
             Paragraph::new(vec![
@@ -1295,14 +1414,19 @@ fn draw_mcp_details(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
             ])
             .block(block)
             .wrap(Wrap { trim: false }),
-            area,
+            chunks[0],
         );
+        draw_mcp_config(frame, chunks[1], app);
         return;
     };
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(7), Constraint::Min(4)])
+        .constraints([
+            Constraint::Length(6),
+            Constraint::Percentage(40),
+            Constraint::Min(5),
+        ])
         .split(area);
 
     let status_color = if entry.connecting {
@@ -1420,7 +1544,8 @@ fn draw_mcp_details(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" Инструменты MCP ");
+        .title(" Инструменты MCP ")
+        .border_style(pane_border_style(app.mcp_focus == McpFocus::Tools));
     let paragraph = Paragraph::new(lines)
         .wrap(Wrap { trim: false })
         .block(block);
@@ -1434,6 +1559,41 @@ fn draw_mcp_details(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
     };
     app.mcp_scroll = scroll.min(u16::MAX as usize) as u16;
     frame.render_widget(paragraph.scroll((app.mcp_scroll, 0)), chunks[1]);
+
+    draw_mcp_config(frame, chunks[2], app);
+}
+
+/// JSON-конфигурация `mcp-servers.json` как она сейчас сохранена в памяти.
+/// Подключение/отключение меняет `auto_connect`, добавление и удаление —
+/// список `servers`, поэтому панель обновляется после каждой операции.
+fn draw_mcp_config(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
+    let body = app.servers.config_json();
+    let lines = highlight_json_text(&body);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Конфиг MCP (JSON) ")
+        .border_style(pane_border_style(app.mcp_focus == McpFocus::Config));
+    let paragraph = Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .block(block);
+    let inner_height = area.height.saturating_sub(2) as usize;
+    let total = paragraph.line_count(area.width.saturating_sub(2));
+    let max_scroll = total.saturating_sub(inner_height);
+    let scroll = if app.mcp_config_scroll == u16::MAX {
+        max_scroll
+    } else {
+        (app.mcp_config_scroll as usize).min(max_scroll)
+    };
+    app.mcp_config_scroll = scroll.min(u16::MAX as usize) as u16;
+    frame.render_widget(paragraph.scroll((app.mcp_config_scroll, 0)), area);
+}
+
+fn pane_border_style(focused: bool) -> Style {
+    if focused {
+        Style::default().fg(Color::Cyan)
+    } else {
+        Style::default().fg(Color::DarkGray)
+    }
 }
 
 fn draw_mcp_form(frame: &mut ratatui::Frame, area: Rect, app: &App) {
@@ -1527,7 +1687,15 @@ fn draw_footer(frame: &mut ratatui::Frame, area: Rect, app: &App) {
         Tab::Api => "↑↓ выбрать · Tab/Enter к телу · ←→ сторона · c очистить · 1 чат",
         Tab::Mcp if app.mcp_form.is_some() => "Tab/↑↓ поле · Enter сохранить · Esc отмена",
         Tab::Mcp if app.mcp_delete_confirm => "y — удалить сервер · n/Esc — отмена",
-        Tab::Mcp => "↑↓ выбор · Enter подключить/отключить · a добавить · d удалить · PgUp/PgDn",
+        Tab::Mcp if app.mcp_focus == McpFocus::Tools => {
+            "↑↓/PgUp/PgDn прокрутка инструментов · Tab к JSON · Esc к списку"
+        }
+        Tab::Mcp if app.mcp_focus == McpFocus::Config => {
+            "↑↓/PgUp/PgDn прокрутка JSON · Tab к списку · Esc к списку"
+        }
+        Tab::Mcp => {
+            "↑↓ выбор · Enter вкл/выкл · a добавить · d удалить · Tab фокус (список/инструменты/JSON)"
+        }
     };
     let first = match &app.banner {
         Some((message, true)) => Line::from(Span::styled(
@@ -1555,6 +1723,112 @@ fn draw_footer(frame: &mut ratatui::Frame, area: Rect, app: &App) {
         ]),
         area,
     );
+}
+
+/// Подсветка JSON: ключи, строки, числа и литералы получают разные цвета.
+/// Исходный текст сохраняется посимвольно, меняются только стили.
+fn highlight_json_text(text: &str) -> Vec<Line<'static>> {
+    text.lines().map(highlight_json_line).collect()
+}
+
+fn highlight_json_line(line: &str) -> Line<'static> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut plain = String::new();
+    let mut rest = line;
+    while !rest.is_empty() {
+        let ch = rest.chars().next().expect("rest не пуст");
+        match ch {
+            '"' => {
+                flush_plain(&mut spans, &mut plain);
+                let mut escaped = false;
+                let mut end = ch.len_utf8();
+                for (offset, symbol) in rest[end..].char_indices() {
+                    end = ch.len_utf8() + offset + symbol.len_utf8();
+                    if escaped {
+                        escaped = false;
+                    } else if symbol == '\\' {
+                        escaped = true;
+                    } else if symbol == '"' {
+                        break;
+                    }
+                }
+                let token = &rest[..end];
+                let is_key = rest[end..].trim_start().starts_with(':');
+                spans.push(Span::styled(
+                    token.to_string(),
+                    if is_key {
+                        json_key_style()
+                    } else {
+                        json_string_style()
+                    },
+                ));
+                rest = &rest[end..];
+            }
+            '{' | '}' | '[' | ']' | ',' | ':' => {
+                flush_plain(&mut spans, &mut plain);
+                spans.push(Span::styled(
+                    ch.to_string(),
+                    Style::default().fg(Color::DarkGray),
+                ));
+                rest = &rest[ch.len_utf8()..];
+            }
+            '0'..='9' | '-' => {
+                flush_plain(&mut spans, &mut plain);
+                let end = rest
+                    .char_indices()
+                    .take_while(|(_, symbol)| {
+                        symbol.is_ascii_digit() || matches!(symbol, '-' | '+' | '.' | 'e' | 'E')
+                    })
+                    .map(|(offset, symbol)| offset + symbol.len_utf8())
+                    .last()
+                    .unwrap_or(ch.len_utf8());
+                spans.push(Span::styled(rest[..end].to_string(), json_number_style()));
+                rest = &rest[end..];
+            }
+            't' | 'f' | 'n' => {
+                if let Some(literal) = ["true", "false", "null"]
+                    .into_iter()
+                    .find(|literal| rest.starts_with(literal))
+                {
+                    flush_plain(&mut spans, &mut plain);
+                    spans.push(Span::styled(
+                        literal.to_string(),
+                        Style::default().fg(Color::Magenta),
+                    ));
+                    rest = &rest[literal.len()..];
+                } else {
+                    plain.push(ch);
+                    rest = &rest[ch.len_utf8()..];
+                }
+            }
+            _ => {
+                plain.push(ch);
+                rest = &rest[ch.len_utf8()..];
+            }
+        }
+    }
+    flush_plain(&mut spans, &mut plain);
+    Line::from(spans)
+}
+
+fn flush_plain(spans: &mut Vec<Span<'static>>, plain: &mut String) {
+    if !plain.is_empty() {
+        spans.push(Span::raw(std::mem::take(plain)));
+    }
+}
+
+fn json_key_style() -> Style {
+    Style::default()
+        .fg(Color::Cyan)
+        .add_modifier(Modifier::BOLD)
+}
+
+fn json_string_style() -> Style {
+    Style::default().fg(Color::Green)
+}
+
+fn json_number_style() -> Style {
+    Style::default().fg(Color::Yellow)
 }
 
 fn push_text(lines: &mut Vec<Line<'static>>, text: &str, indent: usize) {
@@ -1662,6 +1936,126 @@ mod tests {
     }
 
     #[test]
+    fn mcp_tab_focus_cycles_and_scrolls_panels() {
+        let mut app = app();
+        app.tab = Tab::Mcp;
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        assert_eq!(app.mcp_focus, McpFocus::List);
+
+        assert_eq!(handle_key(&mut app, key(KeyCode::Tab)), Action::None);
+        assert_eq!(app.mcp_focus, McpFocus::Tools);
+        assert_eq!(handle_key(&mut app, key(KeyCode::PageDown)), Action::None);
+        assert_eq!(app.mcp_scroll, 10);
+        assert_eq!(handle_key(&mut app, key(KeyCode::Up)), Action::None);
+        assert_eq!(app.mcp_scroll, 9);
+
+        assert_eq!(handle_key(&mut app, key(KeyCode::Tab)), Action::None);
+        assert_eq!(app.mcp_focus, McpFocus::Config);
+        assert_eq!(handle_key(&mut app, key(KeyCode::PageDown)), Action::None);
+        assert_eq!(app.mcp_config_scroll, 10);
+        assert_eq!(handle_key(&mut app, key(KeyCode::Up)), Action::None);
+        assert_eq!(app.mcp_config_scroll, 9);
+
+        assert_eq!(handle_key(&mut app, key(KeyCode::Tab)), Action::None);
+        assert_eq!(app.mcp_focus, McpFocus::List);
+    }
+
+    #[test]
+    fn mouse_wheel_scrolls_mcp_panels() {
+        let mut app = app();
+        app.tab = Tab::Mcp;
+        assert_eq!(app.mcp_focus, McpFocus::List);
+        handle_mouse(&mut app, MouseEventKind::ScrollDown);
+        assert_eq!(app.mcp_scroll, 3);
+        handle_mouse(&mut app, MouseEventKind::ScrollUp);
+        assert_eq!(app.mcp_scroll, 0);
+
+        app.mcp_focus = McpFocus::Config;
+        handle_mouse(&mut app, MouseEventKind::ScrollDown);
+        assert_eq!(app.mcp_config_scroll, 3);
+    }
+
+    #[test]
+    fn mcp_config_scroll_changes_rendered_text() {
+        let backend = TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut app = app();
+        for index in 0..6 {
+            app.servers
+                .add(ServerConfig {
+                    label: format!("server-{index}"),
+                    command: "npx".into(),
+                    args: vec!["-y".into(), format!("@modelcontextprotocol/server-{index}")],
+                    env: Default::default(),
+                    auto_connect: false,
+                })
+                .unwrap();
+        }
+        app.tab = Tab::Mcp;
+        app.mcp_focus = McpFocus::Config;
+        let render = |terminal: &mut Terminal<TestBackend>, app: &mut App| {
+            terminal.draw(|frame| render_for_test(frame, app)).unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<Vec<_>>()
+                .join("")
+        };
+        let before = render(&mut terminal, &mut app);
+        assert_eq!(
+            handle_key(
+                &mut app,
+                KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE)
+            ),
+            Action::None
+        );
+        let after = render(&mut terminal, &mut app);
+        assert!(app.mcp_config_scroll > 0);
+        assert_ne!(before, after);
+    }
+
+    #[test]
+    fn json_highlight_preserves_text_and_colors_parts() {
+        let line = highlight_json_line("  \"label\": \"github\",");
+        let text: String = line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert_eq!(text, "  \"label\": \"github\",");
+
+        let key = line
+            .spans
+            .iter()
+            .find(|span| span.content.as_ref() == "\"label\"")
+            .expect("ключ");
+        assert_eq!(key.style.fg, Some(Color::Cyan));
+        let value = line
+            .spans
+            .iter()
+            .find(|span| span.content.as_ref() == "\"github\"")
+            .expect("значение");
+        assert_eq!(value.style.fg, Some(Color::Green));
+
+        let number = highlight_json_line("  \"version\": 1,");
+        assert!(
+            number
+                .spans
+                .iter()
+                .any(|span| span.content.as_ref() == "1" && span.style.fg == Some(Color::Yellow))
+        );
+        let literal = highlight_json_line("  \"auto_connect\": true");
+        assert!(
+            literal.spans.iter().any(
+                |span| span.content.as_ref() == "true" && span.style.fg == Some(Color::Magenta)
+            )
+        );
+    }
+
+    #[test]
     fn finished_turn_replaces_history() {
         let mut app = app();
         app.begin_chat("привет".into());
@@ -1729,6 +2123,38 @@ mod tests {
         assert!(text.contains("memory"));
         assert!(text.contains("npx"));
         assert!(text.contains("не подключён"));
+    }
+
+    #[test]
+    fn mcp_tab_renders_config_json() {
+        let backend = TestBackend::new(140, 60);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut app = app();
+        app.servers
+            .add(ServerConfig {
+                label: "memory".into(),
+                command: "npx".into(),
+                args: vec!["-y".into(), "@modelcontextprotocol/server-memory".into()],
+                env: Default::default(),
+                auto_connect: false,
+            })
+            .unwrap();
+        app.tab = Tab::Mcp;
+        terminal
+            .draw(|frame| render_for_test(frame, &mut app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let text: String = buffer
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<Vec<_>>()
+            .join("");
+        assert!(text.contains("Конфиг MCP (JSON)"));
+        assert!(text.contains("\"version\""));
+        assert!(text.contains("\"servers\""));
+        assert!(text.contains("\"memory\""));
+        assert!(text.contains("\"auto_connect\""));
     }
 
     #[test]

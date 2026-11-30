@@ -327,6 +327,21 @@ impl ServerManager {
         Ok(self.entries.remove(index).config)
     }
 
+    /// Текущая конфигурация в том же виде, в каком её запишет `save()`.
+    /// Используется вкладкой `3 MCP` для показа `mcp-servers.json`.
+    pub fn config_json(&self) -> String {
+        let file = ServerFile {
+            version: 1,
+            servers: self
+                .entries
+                .iter()
+                .map(|entry| entry.config.clone())
+                .collect(),
+        };
+        serde_json::to_string_pretty(&file)
+            .unwrap_or_else(|error| format!("{{\"error\": \"{error}\"}}"))
+    }
+
     /// Записывает конфигурацию на диск. Токены и состояние не сохраняются.
     pub fn save(&self) -> Result<(), String> {
         let Some(path) = &self.path else {
@@ -508,6 +523,38 @@ mod tests {
         let removed = manager.remove(1).unwrap();
         assert_eq!(removed.label, "memory");
         assert_eq!(manager.len(), 1);
+    }
+
+    #[test]
+    fn config_json_tracks_entries_and_auto_connect() {
+        let mut manager = ServerManager::empty();
+        manager
+            .add(ServerConfig {
+                label: "memory".into(),
+                command: "npx".into(),
+                args: vec!["-y".into(), "@modelcontextprotocol/server-memory".into()],
+                env: BTreeMap::new(),
+                auto_connect: false,
+            })
+            .unwrap();
+        let value: serde_json::Value =
+            serde_json::from_str(&manager.config_json()).expect("валидный JSON");
+        assert_eq!(value["version"], 1);
+        assert_eq!(value["servers"][0]["label"], "memory");
+        assert_eq!(value["servers"][0]["auto_connect"], false);
+
+        manager.entry_mut(0).unwrap().config.auto_connect = true;
+        let value: serde_json::Value =
+            serde_json::from_str(&manager.config_json()).expect("валидный JSON");
+        assert_eq!(value["servers"][0]["auto_connect"], true);
+
+        manager.remove(0).unwrap();
+        let value: serde_json::Value =
+            serde_json::from_str(&manager.config_json()).expect("валидный JSON");
+        assert_eq!(
+            value["servers"].as_array().expect("servers — массив").len(),
+            0
+        );
     }
 
     #[test]
