@@ -446,6 +446,6 @@ cargo run -- mcp tools
 
 ## Result
 
-Результат Дня 17 (MCP-серверы):
+https://github.com/user-attachments/assets/d83a5d0f-cb3f-40dc-9f20-553aebddd9e7
 
-https://github.com/user-attachments/assets/2c0c5d58-4f26-4f72-b8c1-206dffedc351
+https://github.com/user-attachments/assets/06feb28c-8543-4007-9e33-91817373e669
