@@ -1,11 +1,11 @@
 //! Планировщик фоновых задач.
 //!
-//! Пользователь задаёт задачу и интервал в минутах. Пока планировщик
-//! запущен, фоновый поток раз в интервал шлёт TUI событие `Tick`; TUI
-//! выполняет ход агента с этой задачей, а готовый ответ сохраняет через
-//! локальный MCP-сервер `results-mcp` в `scheduler-results/`. Имя файла
-//! строится по дате и времени запуска. Состояние планировщика отделено от
-//! TUI, поэтому его можно проверить без сети и без запуска потоков.
+//! Пользователь может завести несколько задач. У каждой свой интервал,
+//! состояние и таймер: задачи работают параллельно, а результат каждой
+//! сохраняется через локальный MCP-сервер `results-mcp` в
+//! `scheduler-results/`. Имя файла строится по дате, времени запуска и
+//! номеру задачи. Состояние отделено от TUI, поэтому его можно проверить
+//! без сети и без запуска потоков.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -19,34 +19,39 @@ pub const DEFAULT_INTERVAL_MINUTES: u64 = 1;
 pub const MIN_INTERVAL_MINUTES: u64 = 1;
 pub const MAX_INTERVAL_MINUTES: u64 = 24 * 60;
 
-/// Состояние планировщика в текущем запуске приложения.
+/// Одна фоновая задача со своим интервалом и состоянием.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SchedulerState {
-    pub running: bool,
-    pub interval_minutes: u64,
-    /// Задача, с которой запущен текущий цикл.
+pub struct SchedulerJob {
+    pub id: u64,
     pub task: String,
-    /// Номер последнего тика (растёт при каждом срабатывании таймера).
+    pub interval_minutes: u64,
+    pub running: bool,
     pub iteration: usize,
-    /// Сколько раз агент реально запускался.
     pub runs: usize,
-    /// Сколько тиков пропущено, потому что предыдущий запуск ещё шёл.
     pub skipped: usize,
     pub next_run_at: Option<DateTime<Local>>,
     pub last_started_at: Option<DateTime<Local>>,
-    /// Имя последнего сохранённого файла (без каталога).
     pub last_file: Option<String>,
     pub last_error: Option<String>,
     /// Содержимое последнего файла, прочитанное через MCP.
     pub last_result: Option<String>,
+    /// Идёт ли сейчас выполнение задачи.
+    pub busy: bool,
+    /// Поколение таймера: остановка/перезапуск делают старые тики невалидными.
+    pub generation: u64,
+    /// Поколение выполняющегося запуска.
+    pub job_generation: Option<u64>,
+    /// Идёт ли чтение файла через MCP.
+    pub reading: bool,
 }
 
-impl Default for SchedulerState {
-    fn default() -> Self {
+impl SchedulerJob {
+    pub fn draft(id: u64) -> Self {
         Self {
-            running: false,
-            interval_minutes: DEFAULT_INTERVAL_MINUTES,
+            id,
             task: String::new(),
+            interval_minutes: DEFAULT_INTERVAL_MINUTES,
+            running: false,
             iteration: 0,
             runs: 0,
             skipped: 0,
@@ -55,12 +60,23 @@ impl Default for SchedulerState {
             last_file: None,
             last_error: None,
             last_result: None,
+            busy: false,
+            generation: 0,
+            job_generation: None,
+            reading: false,
         }
     }
-}
 
-impl SchedulerState {
-    /// Интервал в виде `Duration` для фонового потока.
+    /// Короткое имя для списка задач.
+    pub fn title(&self) -> String {
+        let text = self.task.lines().next().unwrap_or("").trim();
+        if text.is_empty() {
+            format!("Задача #{}", self.id)
+        } else {
+            truncate(text, 70)
+        }
+    }
+
     pub fn period(&self) -> Duration {
         Duration::from_secs(self.interval_minutes.max(MIN_INTERVAL_MINUTES) * 60)
     }
@@ -82,38 +98,33 @@ impl SchedulerState {
         Ok(minutes)
     }
 
-    /// Запускает цикл: фиксирует задачу и интервал, ставит первый тик.
+    /// Запускает задачу: фиксирует интервал, ставит первый тик.
     /// Первый запуск выполняется сразу, затем — каждый интервал.
-    pub fn start(
-        &mut self,
-        interval_minutes: u64,
-        task: impl Into<String>,
-        now: DateTime<Local>,
-    ) -> Result<(), String> {
-        validate_interval(interval_minutes)?;
-        let task = task.into().trim().to_string();
+    pub fn start(&mut self, now: DateTime<Local>) -> Result<(), String> {
+        validate_interval(self.interval_minutes)?;
+        let task = self.task.trim().to_string();
         if task.is_empty() {
             return Err("введите фоновую задачу".into());
         }
-        self.running = true;
-        self.interval_minutes = interval_minutes;
         self.task = task;
+        self.running = true;
         self.iteration = 0;
         self.runs = 0;
         self.skipped = 0;
         self.next_run_at = Some(now + self.chrono_period());
         self.last_started_at = None;
         self.last_error = None;
+        self.generation = self.generation.wrapping_add(1);
         Ok(())
     }
 
     pub fn stop(&mut self) {
         self.running = false;
         self.next_run_at = None;
+        self.generation = self.generation.wrapping_add(1);
     }
 
     /// Таймер сработал: запоминаем номер и время следующего срабатывания.
-    /// Возвращает `true`, если тик относится к запущенному планировщику.
     pub fn tick(&mut self, iteration: usize, now: DateTime<Local>) -> bool {
         if !self.running {
             return false;
@@ -124,10 +135,12 @@ impl SchedulerState {
     }
 
     /// Начался реальный запуск агента (в том числе ручной).
-    pub fn run_started(&mut self, iteration: usize, now: DateTime<Local>) {
+    pub fn start_run(&mut self, iteration: usize, now: DateTime<Local>, generation: u64) {
         self.iteration = iteration;
         self.runs += 1;
         self.last_started_at = Some(now);
+        self.busy = true;
+        self.job_generation = Some(generation);
     }
 
     pub fn finish_ok(&mut self, file_name: String, content: String) {
@@ -152,6 +165,100 @@ impl SchedulerState {
     }
 }
 
+/// Набор фоновых задач вместе с выбранной в TUI задачей.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchedulerState {
+    pub jobs: Vec<SchedulerJob>,
+    pub selected: usize,
+    next_id: u64,
+}
+
+impl Default for SchedulerState {
+    fn default() -> Self {
+        Self {
+            jobs: vec![SchedulerJob::draft(1)],
+            selected: 0,
+            next_id: 2,
+        }
+    }
+}
+
+impl SchedulerState {
+    /// Добавляет черновик задачи и делает его выбранным.
+    pub fn add_draft(&mut self) -> usize {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        self.jobs.push(SchedulerJob::draft(id));
+        self.selected = self.jobs.len() - 1;
+        self.selected
+    }
+
+    pub fn remove(&mut self, index: usize) -> Option<SchedulerJob> {
+        if index >= self.jobs.len() {
+            return None;
+        }
+        let job = self.jobs.remove(index);
+        self.clamp_selection();
+        Some(job)
+    }
+
+    pub fn select(&mut self, index: usize) -> bool {
+        if index >= self.jobs.len() {
+            return false;
+        }
+        self.selected = index;
+        true
+    }
+
+    pub fn clamp_selection(&mut self) {
+        if self.jobs.is_empty() {
+            self.selected = 0;
+        } else {
+            self.selected = self.selected.min(self.jobs.len() - 1);
+        }
+    }
+
+    pub fn selected(&self) -> Option<&SchedulerJob> {
+        self.jobs.get(self.selected)
+    }
+
+    pub fn selected_mut(&mut self) -> Option<&mut SchedulerJob> {
+        self.jobs.get_mut(self.selected)
+    }
+
+    pub fn selected_id(&self) -> Option<u64> {
+        self.selected().map(|job| job.id)
+    }
+
+    pub fn get(&self, id: u64) -> Option<&SchedulerJob> {
+        self.jobs.iter().find(|job| job.id == id)
+    }
+
+    pub fn get_mut(&mut self, id: u64) -> Option<&mut SchedulerJob> {
+        self.jobs.iter_mut().find(|job| job.id == id)
+    }
+
+    pub fn running_count(&self) -> usize {
+        self.jobs.iter().filter(|job| job.running).count()
+    }
+
+    pub fn total_runs(&self) -> usize {
+        self.jobs.iter().map(|job| job.runs).sum()
+    }
+
+    pub fn total_skipped(&self) -> usize {
+        self.jobs.iter().map(|job| job.skipped).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.jobs.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.jobs.len()
+    }
+}
+
 pub fn validate_interval(minutes: u64) -> Result<(), String> {
     if !(MIN_INTERVAL_MINUTES..=MAX_INTERVAL_MINUTES).contains(&minutes) {
         return Err(format!(
@@ -173,14 +280,16 @@ pub fn results_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scheduler-results")
 }
 
-/// Имя файла по дате и времени запроса: `2026-11-30_12-34-56.md`.
-pub fn result_file_name(at: DateTime<Local>) -> String {
-    format!("{}.md", at.format("%Y-%m-%d_%H-%M-%S"))
+/// Имя файла по дате, времени запроса и номеру задачи:
+/// `2026-11-30_12-34-56-job-2.md`.
+pub fn result_file_name(at: DateTime<Local>, job_id: u64) -> String {
+    format!("{}-job-{job_id}.md", at.format("%Y-%m-%d_%H-%M-%S"))
 }
 
 /// Готовый документ для сохранения через `results_save`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultDocument {
+    pub job_id: u64,
     pub file_name: String,
     pub markdown: String,
     pub text: String,
@@ -209,14 +318,16 @@ pub fn result_path(file_name: &str) -> PathBuf {
 /// выполняет MCP-сервер `results-mcp`.
 pub fn build_result(
     at: DateTime<Local>,
+    job_id: u64,
     interval_minutes: u64,
     model: &str,
     task: &str,
     turn: &TurnResult,
 ) -> ResultDocument {
     ResultDocument {
-        file_name: result_file_name(at),
-        markdown: result_markdown(at, interval_minutes, model, task, turn),
+        job_id,
+        file_name: result_file_name(at, job_id),
+        markdown: result_markdown(at, job_id, interval_minutes, model, task, turn),
         text: turn.final_text.clone(),
         steps: turn.steps,
         total_tokens: turn.usage.total_tokens,
@@ -225,6 +336,7 @@ pub fn build_result(
 
 fn result_markdown(
     at: DateTime<Local>,
+    job_id: u64,
     interval_minutes: u64,
     model: &str,
     task: &str,
@@ -232,6 +344,7 @@ fn result_markdown(
 ) -> String {
     let mut body = String::new();
     body.push_str("# Фоновая задача\n\n");
+    body.push_str(&format!("- Задача: #{job_id}\n"));
     body.push_str(&format!(
         "- Дата и время запроса: {}\n",
         at.format("%Y-%m-%d %H:%M:%S")
@@ -306,78 +419,114 @@ mod tests {
     }
 
     #[test]
-    fn default_interval_is_one_minute() {
+    fn default_state_has_one_job_with_one_minute() {
         let state = SchedulerState::default();
-        assert_eq!(state.interval_minutes, 1);
-        assert!(!state.running);
-        assert_eq!(state.period(), Duration::from_secs(60));
+        assert_eq!(state.len(), 1);
+        let job = state.selected().expect("задача");
+        assert_eq!(job.id, 1);
+        assert_eq!(job.interval_minutes, 1);
+        assert!(!job.running);
+        assert_eq!(job.period(), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn add_select_and_remove_jobs() {
+        let mut state = SchedulerState::default();
+        let index = state.add_draft();
+        assert_eq!(index, 1);
+        assert_eq!(state.len(), 2);
+        assert_eq!(state.selected, 1);
+        state.jobs[1].task = "вторая".into();
+        assert!(state.select(0));
+        assert_eq!(state.selected_id(), Some(1));
+        let removed = state.remove(0).unwrap();
+        assert_eq!(removed.id, 1);
+        assert_eq!(state.len(), 1);
+        assert_eq!(state.selected_id(), Some(2));
+        assert!(state.remove(0).is_some());
+        assert!(state.is_empty());
+        let index = state.add_draft();
+        assert_eq!(index, 0);
+        assert_eq!(state.selected_id(), Some(3));
     }
 
     #[test]
     fn parse_interval_rejects_bad_values() {
-        assert_eq!(SchedulerState::parse_interval("5").unwrap(), 5);
-        assert_eq!(SchedulerState::parse_interval(" 60 ").unwrap(), 60);
-        assert!(SchedulerState::parse_interval("").is_err());
-        assert!(SchedulerState::parse_interval("0").is_err());
-        assert!(SchedulerState::parse_interval("abc").is_err());
-        assert!(SchedulerState::parse_interval("1441").is_err());
+        assert_eq!(SchedulerJob::parse_interval("5").unwrap(), 5);
+        assert_eq!(SchedulerJob::parse_interval(" 60 ").unwrap(), 60);
+        assert!(SchedulerJob::parse_interval("").is_err());
+        assert!(SchedulerJob::parse_interval("0").is_err());
+        assert!(SchedulerJob::parse_interval("abc").is_err());
+        assert!(SchedulerJob::parse_interval("1441").is_err());
     }
 
     #[test]
     fn start_requires_task_and_sets_next_run() {
-        let mut state = SchedulerState::default();
+        let mut job = SchedulerJob::draft(1);
         let now = at(12, 0, 0);
-        assert!(state.start(5, "  ", now).is_err());
-        state.start(5, "собирай новости", now).unwrap();
-        assert!(state.running);
-        assert_eq!(state.interval_minutes, 5);
-        assert_eq!(state.task, "собирай новости");
-        assert_eq!(state.next_run_at, Some(at(12, 5, 0)));
-        assert_eq!(state.seconds_until_next(now), Some(300));
-        state.run_started(1, now);
-        assert_eq!(state.runs, 1);
-        assert_eq!(state.last_started_at, Some(now));
+        assert!(job.start(now).is_err());
+        job.task = "  собирай новости ".into();
+        job.interval_minutes = 5;
+        job.start(now).unwrap();
+        assert!(job.running);
+        assert_eq!(job.task, "собирай новости");
+        assert_eq!(job.next_run_at, Some(at(12, 5, 0)));
+        assert_eq!(job.seconds_until_next(now), Some(300));
+        job.start_run(1, now, job.generation);
+        assert_eq!(job.runs, 1);
+        assert_eq!(job.last_started_at, Some(now));
+        assert!(job.busy);
     }
 
     #[test]
     fn tick_reschedules_and_stop_clears_timer() {
-        let mut state = SchedulerState::default();
+        let mut job = SchedulerJob::draft(1);
         let now = at(12, 0, 0);
-        state.start(1, "задача", now).unwrap();
-        assert!(state.tick(1, now));
-        assert_eq!(state.iteration, 1);
-        assert_eq!(state.next_run_at, Some(at(12, 1, 0)));
-        state.mark_skipped();
-        assert_eq!(state.skipped, 1);
-        state.stop();
-        assert!(!state.running);
-        assert_eq!(state.next_run_at, None);
-        assert!(!state.tick(2, now));
+        job.task = "задача".into();
+        job.interval_minutes = 1;
+        job.start(now).unwrap();
+        assert!(job.tick(1, now));
+        assert_eq!(job.iteration, 1);
+        assert_eq!(job.next_run_at, Some(at(12, 1, 0)));
+        job.mark_skipped();
+        assert_eq!(job.skipped, 1);
+        job.stop();
+        assert!(!job.running);
+        assert_eq!(job.next_run_at, None);
+        assert!(!job.tick(2, now));
     }
 
     #[test]
     fn countdown_never_goes_negative() {
-        let mut state = SchedulerState::default();
+        let mut job = SchedulerJob::draft(1);
         let now = at(12, 0, 0);
-        state.start(1, "задача", now).unwrap();
-        assert_eq!(state.seconds_until_next(at(12, 2, 0)), Some(0));
+        job.task = "задача".into();
+        job.interval_minutes = 1;
+        job.start(now).unwrap();
+        assert_eq!(job.seconds_until_next(at(12, 2, 0)), Some(0));
     }
 
     #[test]
-    fn result_file_name_uses_request_time() {
-        assert_eq!(result_file_name(at(9, 5, 7)), "2026-11-30_09-05-07.md");
+    fn result_file_name_uses_request_time_and_job_id() {
+        assert_eq!(
+            result_file_name(at(9, 5, 7), 2),
+            "2026-11-30_09-05-07-job-2.md"
+        );
     }
 
     #[test]
     fn build_result_uses_request_time_and_markdown() {
         let document = build_result(
             at(12, 0, 0),
+            3,
             5,
             "deepseek-chat",
             "собирай новости по экономике",
             &turn(),
         );
-        assert_eq!(document.file_name, "2026-11-30_12-00-00.md");
+        assert_eq!(document.job_id, 3);
+        assert_eq!(document.file_name, "2026-11-30_12-00-00-job-3.md");
+        assert!(document.markdown.contains("- Задача: #3"));
         assert!(document.markdown.contains("собирай новости по экономике"));
         assert!(document.markdown.contains("Экономика: главное за день."));
         assert!(document.markdown.contains("- Интервал: 5 мин"));
@@ -398,7 +547,7 @@ mod tests {
                 arguments: r#"{"q":"экономика"}"#.into(),
             }],
         ));
-        let text = result_markdown(at(12, 0, 0), 1, "model", "задача", &turn);
+        let text = result_markdown(at(12, 0, 0), 1, 1, "model", "задача", &turn);
         assert!(text.contains("## Инструменты"));
         assert!(text.contains("`news_search`"));
         assert!(text.contains("экономика"));

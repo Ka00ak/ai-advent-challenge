@@ -36,11 +36,16 @@ const MAX_NAME_LEN: usize = 200;
 /// MCP-сервер, ограниченный одним каталогом результатов.
 pub struct ResultsMcpServer {
     root: PathBuf,
+    /// Сериализует запись, чтобы параллельные задачи не выбрали одно имя файла.
+    write_lock: std::sync::Mutex<()>,
 }
 
 impl ResultsMcpServer {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            write_lock: std::sync::Mutex::new(()),
+        }
     }
 
     pub fn from_env() -> Self {
@@ -136,6 +141,10 @@ impl ResultsMcpServer {
     }
 
     fn save(&self, args: &JsonObject) -> Result<Value, String> {
+        let _guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let requested = normalize_name(required_string(args, "name")?)?;
         let content = required_text(args, "content")?;
         let overwrite = args
@@ -536,6 +545,35 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let server = ResultsMcpServer::new(directory.path());
         assert!(server.read(&args(json!({"name": "nope.md"}))).is_err());
+    }
+
+    #[test]
+    fn concurrent_saves_get_unique_names() {
+        use std::collections::HashSet;
+        use std::sync::Arc;
+
+        let directory = tempfile::tempdir().unwrap();
+        let server = Arc::new(ResultsMcpServer::new(directory.path()));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let server = server.clone();
+                std::thread::spawn(move || {
+                    server
+                        .save(&args(json!({"name": "same.md", "content": "x"})))
+                        .unwrap()["name"]
+                        .as_str()
+                        .unwrap()
+                        .to_string()
+                })
+            })
+            .collect();
+        let names: HashSet<String> = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        assert_eq!(names.len(), 8);
+        let files = std::fs::read_dir(directory.path()).unwrap().count();
+        assert_eq!(files, 8);
     }
 
     #[tokio::test]

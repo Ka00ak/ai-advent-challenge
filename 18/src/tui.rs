@@ -2,9 +2,10 @@
 //! «4 Планировщик». В API-вкладке видно точное тело запроса к модели,
 //! включая схемы локальных инструментов и MCP-серверов. В MCP-вкладке
 //! серверы можно просматривать, подключать, добавлять и удалять.
-//! Планировщик запускает фоновую задачу по таймеру и сохраняет каждый
-//! ответ в отдельный файл.
+//! Планировщик запускает несколько фоновых задач по таймерам и сохраняет
+//! каждый ответ в отдельный файл.
 
+use std::collections::HashMap;
 use std::io::stdout;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -157,6 +158,7 @@ impl McpField {
 /// Фокус на вкладке планировщика.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SchedulerFocus {
+    List,
     Task,
     Interval,
     Button,
@@ -165,15 +167,17 @@ pub enum SchedulerFocus {
 impl SchedulerFocus {
     pub fn next(self) -> Self {
         match self {
+            SchedulerFocus::List => SchedulerFocus::Task,
             SchedulerFocus::Task => SchedulerFocus::Interval,
             SchedulerFocus::Interval => SchedulerFocus::Button,
-            SchedulerFocus::Button => SchedulerFocus::Task,
+            SchedulerFocus::Button => SchedulerFocus::List,
         }
     }
 
     pub fn previous(self) -> Self {
         match self {
-            SchedulerFocus::Task => SchedulerFocus::Button,
+            SchedulerFocus::List => SchedulerFocus::Button,
+            SchedulerFocus::Task => SchedulerFocus::List,
             SchedulerFocus::Interval => SchedulerFocus::Task,
             SchedulerFocus::Button => SchedulerFocus::Interval,
         }
@@ -181,6 +185,7 @@ impl SchedulerFocus {
 
     fn title(self) -> &'static str {
         match self {
+            SchedulerFocus::List => "список задач",
             SchedulerFocus::Task => "задача",
             SchedulerFocus::Interval => "интервал",
             SchedulerFocus::Button => "кнопка",
@@ -245,15 +250,18 @@ enum AppEvent {
         result: Result<Arc<McpClient>, String>,
     },
     SchedulerTick {
+        job_id: u64,
         generation: u64,
         iteration: usize,
     },
     SchedulerFinished {
+        job_id: u64,
         generation: u64,
         iteration: usize,
         result: Result<SavedRun, String>,
     },
     ResultsReadFinished {
+        job_id: u64,
         file_name: String,
         result: Result<String, String>,
     },
@@ -297,19 +305,15 @@ pub struct App {
     mcp_form: Option<McpForm>,
     pub mcp_delete_confirm: bool,
     pub scheduler: SchedulerState,
-    pub scheduler_task: String,
     pub scheduler_interval: String,
     pub scheduler_focus: SchedulerFocus,
     pub scheduler_editing: bool,
-    pub scheduler_busy: bool,
-    pub scheduler_reading: bool,
     pub scheduler_scroll: u16,
     pub scheduler_button_area: Rect,
     pub scheduler_task_area: Rect,
     pub scheduler_interval_area: Rect,
-    pub scheduler_generation: u64,
-    scheduler_job_generation: Option<u64>,
-    scheduler_stop: Option<Arc<AtomicBool>>,
+    pub scheduler_delete_confirm: bool,
+    scheduler_stops: HashMap<u64, Arc<AtomicBool>>,
     pub should_quit: bool,
 }
 
@@ -342,19 +346,15 @@ impl App {
             mcp_form: None,
             mcp_delete_confirm: false,
             scheduler: SchedulerState::default(),
-            scheduler_task: String::new(),
             scheduler_interval: scheduler::DEFAULT_INTERVAL_MINUTES.to_string(),
             scheduler_focus: SchedulerFocus::Task,
             scheduler_editing: false,
-            scheduler_busy: false,
-            scheduler_reading: false,
             scheduler_scroll: 0,
             scheduler_button_area: Rect::default(),
             scheduler_task_area: Rect::default(),
             scheduler_interval_area: Rect::default(),
-            scheduler_generation: 0,
-            scheduler_job_generation: None,
-            scheduler_stop: None,
+            scheduler_delete_confirm: false,
+            scheduler_stops: HashMap::new(),
             should_quit: false,
         }
     }
@@ -433,45 +433,142 @@ impl App {
         }
     }
 
-    /// Проверяет поля планировщика и возвращает снимок настроек.
-    pub fn scheduler_snapshot(&self) -> Result<(u64, String), String> {
-        let interval = SchedulerState::parse_interval(&self.scheduler_interval)?;
-        let task = self.scheduler_task.trim().to_string();
+    /// Проверяет поля выбранной задачи и возвращает снимок настроек.
+    pub fn scheduler_snapshot(&self) -> Result<(u64, u64, String), String> {
+        let job = self
+            .scheduler
+            .selected()
+            .ok_or_else(|| "нет выбранной фоновой задачи".to_string())?;
+        let interval = scheduler::SchedulerJob::parse_interval(&self.scheduler_interval)?;
+        let task = job.task.trim().to_string();
         if task.is_empty() {
             return Err("введите фоновую задачу".into());
         }
-        Ok((interval, task))
+        Ok((job.id, interval, task))
     }
 
-    /// Запускает планировщик и возвращает флаг остановки для фонового потока.
-    pub fn start_scheduler(&mut self) -> Result<Arc<AtomicBool>, String> {
-        let (interval, task) = self.scheduler_snapshot()?;
-        self.scheduler.start(interval, task, Local::now())?;
+    /// Запускает выбранную задачу. Возвращает её id, поколение таймера и
+    /// флаг остановки для фонового потока.
+    pub fn start_scheduler_job(&mut self) -> Result<(u64, u64, Arc<AtomicBool>), String> {
+        let (job_id, interval, _) = self.scheduler_snapshot()?;
+        let job = self
+            .scheduler
+            .get_mut(job_id)
+            .ok_or_else(|| "задача не найдена".to_string())?;
+        job.interval_minutes = interval;
+        job.start(Local::now())?;
+        let generation = job.generation;
         self.scheduler_interval = interval.to_string();
-        self.scheduler_generation = self.scheduler_generation.wrapping_add(1);
         self.scheduler_scroll = 0;
+        if let Some(old_stop) = self.scheduler_stops.remove(&job_id) {
+            old_stop.store(true, Ordering::Relaxed);
+        }
         let stop = Arc::new(AtomicBool::new(false));
-        self.scheduler_stop = Some(stop.clone());
-        Ok(stop)
+        self.scheduler_stops.insert(job_id, stop.clone());
+        Ok((job_id, generation, stop))
     }
 
-    /// Останавливает таймер. Уже начатый запрос к модели доработает сам,
-    /// но новые тики игнорируются.
-    pub fn stop_scheduler(&mut self) {
-        if let Some(stop) = self.scheduler_stop.take() {
+    /// Останавливает таймер одной задачи. Уже начатый запрос к модели
+    /// доработает сам, но новые тики игнорируются.
+    pub fn stop_scheduler_job(&mut self, job_id: u64) {
+        if let Some(stop) = self.scheduler_stops.remove(&job_id) {
             stop.store(true, Ordering::Relaxed);
         }
-        self.scheduler_generation = self.scheduler_generation.wrapping_add(1);
-        self.scheduler.stop();
+        if let Some(job) = self.scheduler.get_mut(job_id) {
+            job.stop();
+        }
+    }
+
+    /// Останавливает все таймеры (например, при выходе из TUI).
+    pub fn stop_all_schedulers(&mut self) {
+        for stop in self.scheduler_stops.values() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        self.scheduler_stops.clear();
+        for job in &mut self.scheduler.jobs {
+            job.stop();
+        }
+    }
+
+    /// Синхронизирует поле интервала с выбранной задачей.
+    fn sync_scheduler_interval(&mut self) {
+        self.scheduler_interval = self
+            .scheduler
+            .selected()
+            .map(|job| job.interval_minutes.to_string())
+            .unwrap_or_else(|| scheduler::DEFAULT_INTERVAL_MINUTES.to_string());
+    }
+
+    /// Пытается сохранить введённый интервал в выбранную задачу.
+    pub fn commit_scheduler_interval(&mut self) -> bool {
+        let minutes = match scheduler::SchedulerJob::parse_interval(&self.scheduler_interval) {
+            Ok(minutes) => minutes,
+            Err(error) => {
+                self.banner = Some((format!("интервал: {error}"), true));
+                return false;
+            }
+        };
+        if let Some(job) = self.scheduler.selected_mut() {
+            job.interval_minutes = minutes;
+        }
+        self.scheduler_interval = minutes.to_string();
+        true
+    }
+
+    pub fn select_scheduler_job(&mut self, index: usize) {
+        if self.scheduler.select(index) {
+            self.scheduler_editing = false;
+            self.scheduler_delete_confirm = false;
+            self.scheduler_scroll = 0;
+            self.sync_scheduler_interval();
+        }
+    }
+
+    pub fn add_scheduler_job(&mut self) -> usize {
+        let index = self.scheduler.add_draft();
+        self.scheduler_interval = scheduler::DEFAULT_INTERVAL_MINUTES.to_string();
+        self.scheduler_focus = SchedulerFocus::Task;
+        self.scheduler_editing = true;
+        self.scheduler_delete_confirm = false;
+        self.scheduler_scroll = 0;
+        self.status = format!(
+            "добавлена задача #{} · введите текст",
+            self.scheduler
+                .selected()
+                .map(|job| job.id)
+                .unwrap_or_default()
+        );
+        index
+    }
+
+    pub fn delete_scheduler_job(&mut self) -> Result<u64, String> {
+        let job = self
+            .scheduler
+            .selected()
+            .ok_or_else(|| "нет выбранной задачи".to_string())?;
+        let id = job.id;
+        self.stop_scheduler_job(id);
+        let index = self.scheduler.selected;
+        let removed = self
+            .scheduler
+            .remove(index)
+            .ok_or_else(|| "задача не найдена".to_string())?;
+        self.scheduler_editing = false;
+        self.scheduler_delete_confirm = false;
+        self.scheduler_scroll = 0;
+        self.sync_scheduler_interval();
+        Ok(removed.id)
     }
 
     fn scheduler_clear_journal(&mut self) {
-        self.scheduler.last_result = None;
-        self.scheduler.last_error = None;
-        self.scheduler.last_file = None;
-        self.scheduler_reading = false;
+        if let Some(job) = self.scheduler.selected_mut() {
+            job.last_result = None;
+            job.last_error = None;
+            job.last_file = None;
+            job.reading = false;
+        }
         self.scheduler_scroll = 0;
-        self.status = "результаты планировщика очищены".into();
+        self.status = "результаты выбранной задачи очищены".into();
     }
 
     pub fn selected_exchange(&self) -> Option<&Exchange> {
@@ -635,36 +732,53 @@ fn event_loop(
                     );
                 }
                 AppEvent::SchedulerTick {
+                    job_id,
                     generation,
                     iteration,
                 } => {
-                    handle_scheduler_tick(app, tx, api_key.as_ref(), generation, iteration);
+                    handle_scheduler_tick(app, tx, api_key.as_ref(), job_id, generation, iteration);
                 }
                 AppEvent::SchedulerFinished {
+                    job_id,
                     generation,
                     iteration,
                     result,
                 } => {
-                    handle_scheduler_finished(app, generation, iteration, result);
+                    handle_scheduler_finished(app, job_id, generation, iteration, result);
                 }
-                AppEvent::ResultsReadFinished { file_name, result } => {
-                    app.scheduler_reading = false;
+                AppEvent::ResultsReadFinished {
+                    job_id,
+                    file_name,
+                    result,
+                } => {
+                    let selected = app.scheduler.selected_id() == Some(job_id);
+                    let Some(job) = app.scheduler.get_mut(job_id) else {
+                        continue;
+                    };
+                    job.reading = false;
                     match result {
                         Ok(content) => {
-                            app.scheduler.last_result = Some(content);
-                            app.scheduler.last_file = Some(file_name.clone());
-                            app.scheduler.last_error = None;
-                            app.status = format!("планировщик: {file_name} прочитан через MCP");
-                            app.banner = Some((
-                                format!("файл {file_name} прочитан через MCP results"),
-                                false,
-                            ));
+                            job.last_result = Some(content);
+                            job.last_file = Some(file_name.clone());
+                            job.last_error = None;
+                            if selected {
+                                app.status =
+                                    format!("задача #{job_id}: {file_name} прочитан через MCP");
+                                app.banner = Some((
+                                    format!(
+                                        "задача #{job_id}: файл {file_name} прочитан через MCP results"
+                                    ),
+                                    false,
+                                ));
+                            }
                         }
                         Err(error) => {
-                            app.scheduler.last_error = Some(error.clone());
-                            app.status = "планировщик: ошибка чтения файла".into();
-                            app.banner =
-                                Some((format!("не удалось прочитать файл: {error}"), true));
+                            job.last_error = Some(error.clone());
+                            if selected {
+                                app.status = format!("задача #{job_id}: ошибка чтения файла");
+                                app.banner =
+                                    Some((format!("не удалось прочитать файл: {error}"), true));
+                            }
                         }
                     }
                 }
@@ -674,7 +788,7 @@ fn event_loop(
         }
 
         if app.should_quit {
-            app.stop_scheduler();
+            app.stop_all_schedulers();
             return Ok(());
         }
     }
@@ -739,9 +853,18 @@ fn apply_action(app: &mut App, action: Action, tx: &Sender<AppEvent>, api_key: O
 }
 
 fn toggle_scheduler(app: &mut App, tx: &Sender<AppEvent>, api_key: Option<&String>) {
-    if app.scheduler.running {
-        app.stop_scheduler();
-        app.status = "планировщик остановлен".into();
+    let Some(job_id) = app.scheduler.selected_id() else {
+        app.banner = Some(("нет фоновых задач: нажмите a, чтобы добавить".into(), true));
+        return;
+    };
+    let running = app
+        .scheduler
+        .get(job_id)
+        .map(|job| job.running)
+        .unwrap_or(false);
+    if running {
+        app.stop_scheduler_job(job_id);
+        app.status = format!("задача #{job_id} остановлена");
         app.banner = None;
         return;
     }
@@ -761,24 +884,28 @@ fn toggle_scheduler(app: &mut App, tx: &Sender<AppEvent>, api_key: Option<&Strin
         ));
         return;
     }
-    match app.start_scheduler() {
-        Ok(stop) => {
-            let generation = app.scheduler_generation;
-            spawn_scheduler_ticker(tx.clone(), stop, app.scheduler.period(), generation);
-            app.status = format!(
-                "планировщик запущен · каждые {} мин · первый запуск сразу",
-                app.scheduler.interval_minutes
-            );
+    match app.start_scheduler_job() {
+        Ok((job_id, generation, stop)) => {
+            let interval = app
+                .scheduler
+                .get(job_id)
+                .map(|job| job.period())
+                .unwrap_or(Duration::from_secs(60));
+            spawn_scheduler_ticker(tx.clone(), stop, interval, job_id, generation);
+            let minutes = app
+                .scheduler
+                .get(job_id)
+                .map(|job| job.interval_minutes)
+                .unwrap_or(scheduler::DEFAULT_INTERVAL_MINUTES);
+            app.status =
+                format!("задача #{job_id} запущена · каждые {minutes} мин · первый запуск сразу");
             app.banner = Some((
-                format!(
-                    "планировщик запущен: задача будет выполняться каждые {} мин",
-                    app.scheduler.interval_minutes
-                ),
+                format!("задача #{job_id} запущена: будет выполняться каждые {minutes} мин"),
                 false,
             ));
         }
         Err(error) => {
-            app.banner = Some((format!("планировщик не запущен: {error}"), true));
+            app.banner = Some((format!("задача не запущена: {error}"), true));
         }
     }
 }
@@ -795,29 +922,39 @@ fn run_scheduler_now(app: &mut App, tx: &Sender<AppEvent>, api_key: Option<&Stri
         ));
         return;
     }
-    let (interval, task) = match app.scheduler_snapshot() {
+    let (job_id, interval, task) = match app.scheduler_snapshot() {
         Ok(snapshot) => snapshot,
         Err(error) => {
             app.banner = Some((format!("задача не запущена: {error}"), true));
             return;
         }
     };
-    if app.scheduler_busy || app.scheduler_job_generation.is_some() {
-        app.banner = Some(("предыдущая фоновая задача ещё выполняется".into(), true));
+    let Some(job) = app.scheduler.get(job_id) else {
+        app.banner = Some(("задача не найдена".into(), true));
+        return;
+    };
+    if job.busy || job.job_generation.is_some() {
+        app.banner = Some((
+            format!("задача #{job_id}: предыдущий запуск ещё выполняется"),
+            true,
+        ));
         return;
     }
-    let generation = app.scheduler_generation;
+    let generation = job.generation;
+    let iteration = job.iteration + 1;
     let now = Local::now();
-    let iteration = app.scheduler.iteration + 1;
-    app.scheduler.run_started(iteration, now);
-    app.scheduler_busy = true;
-    app.scheduler_job_generation = Some(generation);
+    if let Some(job) = app.scheduler.get_mut(job_id) {
+        job.interval_minutes = interval;
+        job.start_run(iteration, now, generation);
+    }
+    app.scheduler_interval = interval.to_string();
     app.scheduler_scroll = 0;
-    app.status = format!("планировщик: ручной запуск #{iteration}");
+    app.status = format!("задача #{job_id}: ручной запуск #{iteration}");
     launch_scheduler_job(
         app.settings.clone(),
         app.catalog.clone(),
         key.clone(),
+        job_id,
         task,
         interval,
         iteration,
@@ -827,14 +964,24 @@ fn run_scheduler_now(app: &mut App, tx: &Sender<AppEvent>, api_key: Option<&Stri
     );
 }
 
-/// Читает последний сохранённый файл через MCP-инструмент `results_read`.
+/// Читает последний сохранённый файл выбранной задачи через MCP.
 fn read_scheduler_last(app: &mut App, tx: &Sender<AppEvent>) {
-    if app.scheduler_reading {
-        app.banner = Some(("файл уже читается".into(), true));
+    let Some(job_id) = app.scheduler.selected_id() else {
+        app.banner = Some(("нет выбранной задачи".into(), true));
+        return;
+    };
+    let Some(job) = app.scheduler.get(job_id) else {
+        return;
+    };
+    if job.reading {
+        app.banner = Some((format!("задача #{job_id}: файл уже читается"), true));
         return;
     }
-    let Some(file_name) = app.scheduler.last_file.clone() else {
-        app.banner = Some(("сохранённых файлов пока нет".into(), true));
+    let Some(file_name) = job.last_file.clone() else {
+        app.banner = Some((
+            format!("задача #{job_id}: сохранённых файлов пока нет"),
+            true,
+        ));
         return;
     };
     if !results_mcp::is_ready(&app.catalog) {
@@ -844,9 +991,11 @@ fn read_scheduler_last(app: &mut App, tx: &Sender<AppEvent>) {
         ));
         return;
     }
-    app.scheduler_reading = true;
+    if let Some(job) = app.scheduler.get_mut(job_id) {
+        job.reading = true;
+    }
     app.scheduler_scroll = 0;
-    app.status = format!("чтение {file_name} через MCP…");
+    app.status = format!("задача #{job_id}: чтение {file_name} через MCP…");
     let catalog = app.catalog.clone();
     let request_name = file_name.clone();
     let tx = tx.clone();
@@ -854,50 +1003,72 @@ fn read_scheduler_last(app: &mut App, tx: &Sender<AppEvent>) {
         let result = results_mcp::read_via_mcp(&catalog, &request_name)
             .map(|read| read.content)
             .map_err(|error| error.to_string());
-        let _ = tx.send(AppEvent::ResultsReadFinished { file_name, result });
+        let _ = tx.send(AppEvent::ResultsReadFinished {
+            job_id,
+            file_name,
+            result,
+        });
     });
 }
 
-/// Обрабатывает тик фонового таймера. Устаревшие тики (после остановки или
-/// перезапуска) игнорируются по номеру поколения.
+/// Обрабатывает тик таймера одной задачи. Устаревшие тики (после остановки
+/// или перезапуска) игнорируются по номеру поколения.
 fn handle_scheduler_tick(
     app: &mut App,
     tx: &Sender<AppEvent>,
     api_key: Option<&String>,
+    job_id: u64,
     generation: u64,
     iteration: usize,
 ) {
-    if generation != app.scheduler_generation || !app.scheduler.running {
-        return;
-    }
     let now = Local::now();
-    if !app.scheduler.tick(iteration, now) {
+    let (task, interval, skipped) = {
+        let Some(job) = app.scheduler.get_mut(job_id) else {
+            return;
+        };
+        if generation != job.generation || !job.running {
+            return;
+        }
+        if !job.tick(iteration, now) {
+            return;
+        }
+        if job.busy {
+            job.mark_skipped();
+            (String::new(), 0, true)
+        } else {
+            (job.task.clone(), job.interval_minutes, false)
+        }
+    };
+    if skipped {
+        app.status =
+            format!("задача #{job_id}: тик #{iteration} пропущен — предыдущий запуск ещё идёт");
         return;
     }
-    if app.scheduler_busy {
-        app.scheduler.mark_skipped();
-        app.status = format!("планировщик: тик #{iteration} пропущен — предыдущая задача ещё идёт");
+    if api_key.is_none() {
+        app.stop_scheduler_job(job_id);
+        app.banner = Some((format!("задача #{job_id} остановлена: нет API-ключа"), true));
         return;
     }
-    let Some(key) = api_key else {
-        app.stop_scheduler();
+    if !results_mcp::is_ready(&app.catalog) {
+        app.stop_scheduler_job(job_id);
         app.banner = Some((
-            "планировщик остановлен: нет API-ключа (DEEPSEEK_API_KEY)".into(),
+            format!("задача #{job_id} остановлена: MCP-сервер results не подключён"),
             true,
         ));
         return;
-    };
-    let task = app.scheduler.task.clone();
-    let interval = app.scheduler.interval_minutes;
-    app.scheduler.run_started(iteration, now);
-    app.scheduler_busy = true;
-    app.scheduler_job_generation = Some(generation);
-    app.scheduler_scroll = 0;
-    app.status = format!("планировщик: запуск #{iteration}");
+    }
+    if let Some(job) = app.scheduler.get_mut(job_id) {
+        job.start_run(iteration, now, generation);
+    }
+    if app.scheduler.selected_id() == Some(job_id) {
+        app.scheduler_scroll = 0;
+    }
+    app.status = format!("задача #{job_id}: запуск #{iteration}");
     launch_scheduler_job(
         app.settings.clone(),
         app.catalog.clone(),
-        key.clone(),
+        api_key.cloned().unwrap_or_default(),
+        job_id,
         task,
         interval,
         iteration,
@@ -909,38 +1080,53 @@ fn handle_scheduler_tick(
 
 fn handle_scheduler_finished(
     app: &mut App,
+    job_id: u64,
     generation: u64,
     iteration: usize,
     result: Result<SavedRun, String>,
 ) {
-    let current = app.scheduler_job_generation == Some(generation);
-    if current {
-        app.scheduler_busy = false;
-        app.scheduler_job_generation = None;
+    let selected = app.scheduler.selected_id() == Some(job_id);
+    let current = app
+        .scheduler
+        .get(job_id)
+        .map(|job| job.job_generation == Some(generation))
+        .unwrap_or(false);
+    if current && let Some(job) = app.scheduler.get_mut(job_id) {
+        job.busy = false;
+        job.job_generation = None;
     }
     match result {
         Ok(saved) => {
             if current {
                 let content = saved.content.clone().unwrap_or_else(|| saved.text.clone());
-                app.scheduler.finish_ok(saved.file_name.clone(), content);
-                app.status = format!(
-                    "планировщик: запуск #{iteration} сохранён через MCP · {} шаг(ов) · {} токенов",
-                    saved.steps, saved.total_tokens
-                );
-                app.banner = Some((
-                    format!(
-                        "фоновая задача #{iteration} сохранена: {}",
-                        scheduler::result_path(&saved.file_name).display()
-                    ),
-                    false,
-                ));
+                if let Some(job) = app.scheduler.get_mut(job_id) {
+                    job.finish_ok(saved.file_name.clone(), content);
+                }
+                if selected {
+                    app.status = format!(
+                        "задача #{job_id}: запуск #{iteration} сохранён через MCP · \
+                         {} шаг(ов) · {} токенов",
+                        saved.steps, saved.total_tokens
+                    );
+                    app.banner = Some((
+                        format!(
+                            "задача #{job_id}: файл сохранён: {}",
+                            scheduler::result_path(&saved.file_name).display()
+                        ),
+                        false,
+                    ));
+                }
             }
         }
         Err(error) => {
             if current {
-                app.scheduler.finish_err(error.clone());
-                app.status = format!("планировщик: ошибка запуска #{iteration}");
-                app.banner = Some((format!("фоновая задача #{iteration}: {error}"), true));
+                if let Some(job) = app.scheduler.get_mut(job_id) {
+                    job.finish_err(error.clone());
+                }
+                if selected {
+                    app.status = format!("задача #{job_id}: ошибка запуска #{iteration}");
+                    app.banner = Some((format!("задача #{job_id}: {error}"), true));
+                }
             }
         }
     }
@@ -952,6 +1138,7 @@ fn spawn_scheduler_ticker(
     tx: Sender<AppEvent>,
     stop: Arc<AtomicBool>,
     interval: Duration,
+    job_id: u64,
     generation: u64,
 ) {
     std::thread::spawn(move || {
@@ -963,6 +1150,7 @@ fn spawn_scheduler_ticker(
             iteration += 1;
             if tx
                 .send(AppEvent::SchedulerTick {
+                    job_id,
                     generation,
                     iteration,
                 })
@@ -988,6 +1176,7 @@ fn launch_scheduler_job(
     settings: Settings,
     catalog: ToolCatalog,
     api_key: String,
+    job_id: u64,
     task: String,
     interval_minutes: u64,
     iteration: usize,
@@ -1000,6 +1189,7 @@ fn launch_scheduler_job(
             settings,
             catalog,
             api_key,
+            job_id,
             task,
             interval_minutes,
             iteration,
@@ -1015,6 +1205,7 @@ fn run_scheduler_job(
     settings: Settings,
     catalog: ToolCatalog,
     api_key: String,
+    job_id: u64,
     task: String,
     interval_minutes: u64,
     iteration: usize,
@@ -1026,6 +1217,7 @@ fn run_scheduler_job(
         Ok(client) => client,
         Err(error) => {
             let _ = tx.send(AppEvent::SchedulerFinished {
+                job_id,
                 generation,
                 iteration,
                 result: Err(error.to_string()),
@@ -1046,6 +1238,7 @@ fn run_scheduler_job(
         .and_then(|turn| {
             let document = scheduler::build_result(
                 started_at,
+                job_id,
                 interval_minutes,
                 &settings.model,
                 &task,
@@ -1065,6 +1258,7 @@ fn run_scheduler_job(
             })
         });
     let _ = tx.send(AppEvent::SchedulerFinished {
+        job_id,
         generation,
         iteration,
         result,
@@ -1213,26 +1407,110 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
 }
 
 fn handle_scheduler_key(app: &mut App, key: KeyEvent) -> Action {
+    if app.scheduler_delete_confirm {
+        match key.code {
+            KeyCode::Char('y') => {
+                match app.delete_scheduler_job() {
+                    Ok(id) => app.status = format!("задача #{id} удалена"),
+                    Err(error) => app.banner = Some((error, true)),
+                }
+                app.scheduler_delete_confirm = false;
+                return Action::None;
+            }
+            KeyCode::Char('n') | KeyCode::Esc => {
+                app.scheduler_delete_confirm = false;
+                app.status = "удаление отменено".into();
+                return Action::None;
+            }
+            _ => app.scheduler_delete_confirm = false,
+        }
+    }
+
     match key.code {
         KeyCode::Tab => {
+            if app.scheduler_focus == SchedulerFocus::Interval {
+                app.commit_scheduler_interval();
+            }
             app.scheduler_focus = app.scheduler_focus.next();
             app.status = format!("планировщик · фокус: {}", app.scheduler_focus.title());
         }
         KeyCode::BackTab => {
+            if app.scheduler_focus == SchedulerFocus::Interval {
+                app.commit_scheduler_interval();
+            }
             app.scheduler_focus = app.scheduler_focus.previous();
             app.status = format!("планировщик · фокус: {}", app.scheduler_focus.title());
         }
         KeyCode::Enter => match app.scheduler_focus {
+            SchedulerFocus::List => {
+                if app.scheduler.selected().is_some() {
+                    app.scheduler_focus = SchedulerFocus::Task;
+                    app.scheduler_editing = true;
+                    app.status = "ввод: задача".into();
+                } else {
+                    app.banner = Some(("нет задач: нажмите a, чтобы добавить".into(), true));
+                }
+            }
             SchedulerFocus::Button => return Action::SchedulerToggle,
-            SchedulerFocus::Task | SchedulerFocus::Interval => {
-                app.scheduler_editing = true;
-                app.status = format!("ввод: {}", app.scheduler_focus.title());
+            SchedulerFocus::Task => {
+                if app.scheduler.selected().is_some() {
+                    app.scheduler_editing = true;
+                    app.status = "ввод: задача".into();
+                } else {
+                    app.banner = Some(("нет задач: нажмите a, чтобы добавить".into(), true));
+                }
+            }
+            SchedulerFocus::Interval => {
+                let running = app
+                    .scheduler
+                    .selected()
+                    .map(|job| job.running)
+                    .unwrap_or(false);
+                if running {
+                    app.banner = Some(("остановите задачу, чтобы изменить интервал".into(), true));
+                } else if app.scheduler.selected().is_some() {
+                    app.scheduler_editing = true;
+                    app.status = "ввод: интервал".into();
+                } else {
+                    app.banner = Some(("нет задач: нажмите a, чтобы добавить".into(), true));
+                }
             }
         },
         KeyCode::Char('s') | KeyCode::Char(' ') => return Action::SchedulerToggle,
+        KeyCode::Char('a') => {
+            app.add_scheduler_job();
+        }
+        KeyCode::Char('d') => {
+            let Some(job) = app.scheduler.selected() else {
+                app.banner = Some(("нет задач для удаления".into(), true));
+                return Action::None;
+            };
+            app.scheduler_delete_confirm = true;
+            app.status = format!("удалить задачу #{}? y — да, n/Esc — отмена", job.id);
+        }
         KeyCode::Char('r') => return Action::SchedulerRunNow,
         KeyCode::Char('l') => return Action::SchedulerReadLast,
         KeyCode::Char('c') => app.clear(),
+        KeyCode::Up if app.scheduler_focus == SchedulerFocus::List => {
+            let current = app.scheduler.selected;
+            if current > 0 {
+                app.select_scheduler_job(current - 1);
+                app.status = format!(
+                    "задача #{}",
+                    app.scheduler.selected_id().unwrap_or_default()
+                );
+            }
+        }
+        KeyCode::Down if app.scheduler_focus == SchedulerFocus::List => {
+            let current = app.scheduler.selected;
+            if current + 1 < app.scheduler.len() {
+                app.select_scheduler_job(current + 1);
+                app.status = format!(
+                    "задача #{}",
+                    app.scheduler.selected_id().unwrap_or_default()
+                );
+            }
+        }
         KeyCode::Up => app.scheduler_scroll = app.scheduler_scroll.saturating_sub(1),
         KeyCode::Down => app.scheduler_scroll = app.scheduler_scroll.saturating_add(1),
         KeyCode::PageUp => app.scheduler_scroll = app.scheduler_scroll.saturating_sub(12),
@@ -1241,8 +1519,9 @@ fn handle_scheduler_key(app: &mut App, key: KeyEvent) -> Action {
         KeyCode::End => app.scheduler_scroll = u16::MAX,
         KeyCode::Esc => {
             app.scheduler_editing = false;
-            app.scheduler_focus = SchedulerFocus::Task;
-            app.status = "фокус: задача".into();
+            app.scheduler_delete_confirm = false;
+            app.scheduler_focus = SchedulerFocus::List;
+            app.status = "фокус: список задач".into();
         }
         _ => {}
     }
@@ -1255,19 +1534,25 @@ fn handle_scheduler_edit_key(app: &mut App, key: KeyEvent) -> Action {
     match key.code {
         KeyCode::Esc => {
             app.scheduler_editing = false;
-            app.status = "планировщик: ввод завершён".into();
+            if app.scheduler_focus == SchedulerFocus::Interval
+                && let Some(job) = app.scheduler.selected()
+            {
+                app.scheduler_interval = job.interval_minutes.to_string();
+            }
+            app.status = "планировщик: ввод отменён".into();
         }
         KeyCode::Enter => {
             app.scheduler_editing = false;
-            if app.scheduler_focus == SchedulerFocus::Interval
-                && let Ok(minutes) = SchedulerState::parse_interval(&app.scheduler_interval)
-            {
-                app.scheduler_interval = minutes.to_string();
+            if app.scheduler_focus == SchedulerFocus::Interval {
+                app.commit_scheduler_interval();
             }
             app.status = "планировщик: ввод завершён".into();
         }
         KeyCode::Tab | KeyCode::BackTab => {
             app.scheduler_editing = false;
+            if app.scheduler_focus == SchedulerFocus::Interval {
+                app.commit_scheduler_interval();
+            }
             app.scheduler_focus = if key.code == KeyCode::Tab {
                 app.scheduler_focus.next()
             } else {
@@ -1277,16 +1562,22 @@ fn handle_scheduler_edit_key(app: &mut App, key: KeyEvent) -> Action {
         }
         KeyCode::Backspace => match app.scheduler_focus {
             SchedulerFocus::Task => {
-                app.scheduler_task.pop();
+                if let Some(job) = app.scheduler.selected_mut() {
+                    job.task.pop();
+                }
             }
             SchedulerFocus::Interval => {
                 app.scheduler_interval.pop();
             }
-            SchedulerFocus::Button => {}
+            SchedulerFocus::List | SchedulerFocus::Button => {}
         },
         KeyCode::Char(ch) => match app.scheduler_focus {
-            SchedulerFocus::Task if app.scheduler_task.chars().count() < 2000 => {
-                app.scheduler_task.push(ch);
+            SchedulerFocus::Task => {
+                if let Some(job) = app.scheduler.selected_mut()
+                    && job.task.chars().count() < 2000
+                {
+                    job.task.push(ch);
+                }
             }
             SchedulerFocus::Interval
                 if ch.is_ascii_digit() && app.scheduler_interval.chars().count() < 4 =>
@@ -1310,13 +1601,28 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) -> Action {
                 return Action::SchedulerToggle;
             }
             if app.scheduler_task_area.contains(position) {
-                app.scheduler_focus = SchedulerFocus::Task;
-                app.scheduler_editing = true;
+                if app.scheduler.selected().is_some() {
+                    app.scheduler_focus = SchedulerFocus::Task;
+                    app.scheduler_editing = true;
+                } else {
+                    app.banner = Some(("нет задач: нажмите a, чтобы добавить".into(), true));
+                }
                 return Action::None;
             }
             if app.scheduler_interval_area.contains(position) {
-                app.scheduler_focus = SchedulerFocus::Interval;
-                app.scheduler_editing = true;
+                if app.scheduler.selected().is_none() {
+                    app.banner = Some(("нет задач: нажмите a, чтобы добавить".into(), true));
+                } else if app
+                    .scheduler
+                    .selected()
+                    .map(|job| job.running)
+                    .unwrap_or(false)
+                {
+                    app.banner = Some(("остановите задачу, чтобы изменить интервал".into(), true));
+                } else {
+                    app.scheduler_focus = SchedulerFocus::Interval;
+                    app.scheduler_editing = true;
+                }
                 return Action::None;
             }
         }
@@ -1553,8 +1859,12 @@ fn draw_header(frame: &mut ratatui::Frame, area: Rect, app: &App) {
         )
     };
     let busy = if app.busy { " · [busy]" } else { "" };
-    let scheduler = if app.scheduler.running {
-        format!(" · планировщик {} мин", app.scheduler.interval_minutes)
+    let scheduler = if app.scheduler.running_count() > 0 {
+        format!(
+            " · планировщик {}/{}",
+            app.scheduler.running_count(),
+            app.scheduler.len()
+        )
     } else {
         String::new()
     };
@@ -1697,7 +2007,7 @@ fn draw_input(frame: &mut ratatui::Frame, area: Rect, app: &App) {
             ),
             Tab::Scheduler => (
                 " Планировщик ",
-                "Tab — поле · Enter — редактировать/запустить · s — старт/стоп · r — сейчас · l — чтение через MCP",
+                "список: ↑↓ выбор · a добавить · d удалить · Tab фокус · s старт/стоп · l MCP",
             ),
             Tab::Chat => unreachable!(),
         };
@@ -2232,109 +2542,253 @@ fn pane_border_style(focused: bool) -> Style {
 fn draw_scheduler(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
+        .constraints([Constraint::Length(3), Constraint::Min(12)])
+        .split(area);
+    draw_scheduler_summary(frame, chunks[0], app);
+
+    let main = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(42), Constraint::Percentage(58)])
+        .split(chunks[1]);
+    draw_scheduler_list(frame, main[0], app);
+
+    let right = Layout::default()
+        .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(11),
+            Constraint::Length(9),
             Constraint::Length(3),
             Constraint::Length(5),
-            Constraint::Min(4),
+            Constraint::Min(3),
         ])
-        .split(area);
-    draw_scheduler_status(frame, chunks[0], app);
-    draw_scheduler_task(frame, chunks[1], app);
-    draw_scheduler_controls(frame, chunks[2], app);
-    draw_scheduler_result(frame, chunks[3], app);
+        .split(main[1]);
+    draw_scheduler_job_status(frame, right[0], app);
+    draw_scheduler_task(frame, right[1], app);
+    draw_scheduler_controls(frame, right[2], app);
+    draw_scheduler_result(frame, right[3], app);
 }
 
-fn draw_scheduler_status(frame: &mut ratatui::Frame, area: Rect, app: &App) {
+fn draw_scheduler_summary(frame: &mut ratatui::Frame, area: Rect, app: &App) {
+    let results_ready = results_mcp::is_ready(&app.catalog);
+    let line = Line::from(vec![
+        Span::styled("задач: ", Style::default().fg(Color::DarkGray)),
+        Span::raw(app.scheduler.len().to_string()),
+        Span::styled(" · работает: ", Style::default().fg(Color::DarkGray)),
+        Span::styled(
+            app.scheduler.running_count().to_string(),
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" · MCP results: ", Style::default().fg(Color::DarkGray)),
+        Span::styled(
+            if results_ready {
+                "подключён"
+            } else {
+                "не подключён"
+            },
+            Style::default().fg(if results_ready {
+                Color::Green
+            } else {
+                Color::Red
+            }),
+        ),
+        Span::styled(" · запусков: ", Style::default().fg(Color::DarkGray)),
+        Span::raw(app.scheduler.total_runs().to_string()),
+        Span::styled(" · пропущено: ", Style::default().fg(Color::DarkGray)),
+        Span::raw(app.scheduler.total_skipped().to_string()),
+    ]);
+    frame.render_widget(
+        Paragraph::new(line).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Планировщик "),
+        ),
+        area,
+    );
+}
+
+fn draw_scheduler_list(frame: &mut ratatui::Frame, area: Rect, app: &App) {
     let now = Local::now();
-    let (state_color, state_text) = if app.scheduler.running {
+    let mut lines = vec![Line::from(Span::styled(
+        "   #  состояние   инт   след.   задача",
+        Style::default().fg(Color::DarkGray),
+    ))];
+    if app.scheduler.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "Задач нет. Нажмите a, чтобы добавить.",
+            Style::default().fg(Color::Gray),
+        )));
+    }
+    let width = area.width.saturating_sub(2) as usize;
+    for (index, job) in app.scheduler.jobs.iter().enumerate() {
+        let selected = index == app.scheduler.selected;
+        let marker = if selected { ">" } else { " " };
+        let icon = if job.busy {
+            "…"
+        } else if job.running {
+            "●"
+        } else {
+            "○"
+        };
+        let next = if job.running {
+            job.seconds_until_next(now)
+                .map(format_countdown)
+                .unwrap_or_else(|| "--:--".into())
+        } else {
+            "--:--".into()
+        };
+        let text = truncate(
+            &format!(
+                "{marker}{icon} #{:<2}  {:<11} {:>3} мин  {:>5}  {}",
+                job.id,
+                if job.busy {
+                    "выполняется"
+                } else if job.running {
+                    "работает"
+                } else {
+                    "выключена"
+                },
+                job.interval_minutes,
+                next,
+                job.title()
+            ),
+            width.max(8),
+        );
+        let style = if selected {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else if job.busy {
+            Style::default().fg(Color::Yellow)
+        } else if job.last_error.is_some() {
+            Style::default().fg(Color::Red)
+        } else if job.running {
+            Style::default().fg(Color::Green)
+        } else {
+            Style::default().fg(Color::Gray)
+        };
+        lines.push(Line::from(Span::styled(text, style)));
+    }
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Задачи · a добавить · d удалить ")
+        .border_style(pane_border_style(
+            app.scheduler_focus == SchedulerFocus::List,
+        ));
+    let inner_height = area.height.saturating_sub(2) as usize;
+    let total = lines.len();
+    let selected_line = app.scheduler.selected + 1;
+    let scroll = if total > inner_height {
+        (selected_line + 1)
+            .saturating_sub(inner_height)
+            .min(total.saturating_sub(inner_height))
+    } else {
+        0
+    };
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .scroll((scroll as u16, 0)),
+        area,
+    );
+}
+
+fn draw_scheduler_job_status(frame: &mut ratatui::Frame, area: Rect, app: &App) {
+    let Some(job) = app.scheduler.selected() else {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "Задач нет. Нажмите a, чтобы добавить фоновую задачу.",
+                Style::default().fg(Color::Gray),
+            )))
+            .block(Block::default().borders(Borders::ALL).title(" Задача "))
+            .wrap(Wrap { trim: false }),
+            area,
+        );
+        return;
+    };
+    let now = Local::now();
+    let (state_color, state_text) = if job.running {
         (Color::Green, "работает")
     } else {
-        (Color::Gray, "остановлен")
+        (Color::Gray, "остановлена")
     };
     let mut lines = vec![
         Line::from(vec![
-            Span::styled("состояние: ", Style::default().fg(Color::DarkGray)),
+            Span::styled(format!("Задача #{}", job.id), accent()),
+            Span::styled(" · ", Style::default().fg(Color::DarkGray)),
             Span::styled(
                 state_text,
                 Style::default()
                     .fg(state_color)
                     .add_modifier(Modifier::BOLD),
             ),
+            Span::styled(
+                format!(" · интервал {} мин", job.interval_minutes),
+                Style::default().fg(Color::DarkGray),
+            ),
         ]),
-        Line::from(vec![
-            Span::styled("MCP results: ", Style::default().fg(Color::DarkGray)),
-            if results_mcp::is_ready(&app.catalog) {
-                Span::styled("подключён", Style::default().fg(Color::Green))
+        if job.running {
+            if let Some(seconds) = job.seconds_until_next(now) {
+                let next = job
+                    .next_run_at
+                    .map(|next| next.format("%H:%M:%S").to_string())
+                    .unwrap_or_else(|| "—".into());
+                Line::from(format!(
+                    "следующий запуск: через {} · в {next}",
+                    format_countdown(seconds)
+                ))
             } else {
-                Span::styled(
-                    "не подключён (вкладка 3 MCP)",
-                    Style::default().fg(Color::Red),
-                )
-            },
-        ]),
+                Line::from("следующий запуск: —")
+            }
+        } else {
+            Line::from(Span::styled(
+                "s или кнопка «Запустить» — начать задачу",
+                Style::default().fg(Color::DarkGray),
+            ))
+        },
         Line::from(format!(
-            "интервал: {} мин · запусков: {} · тиков: {} · пропущено: {}",
-            app.scheduler.interval_minutes,
-            app.scheduler.runs,
-            app.scheduler.iteration,
-            app.scheduler.skipped
+            "запусков: {} · тиков: {} · пропущено: {}",
+            job.runs, job.iteration, job.skipped
         )),
     ];
-    if app.scheduler.running {
-        if let Some(seconds) = app.scheduler.seconds_until_next(now) {
-            let next = app
-                .scheduler
-                .next_run_at
-                .map(|next| next.format("%H:%M:%S").to_string())
-                .unwrap_or_else(|| "—".into());
-            lines.push(Line::from(format!(
-                "следующий запуск: через {} · в {next}",
-                format_countdown(seconds)
-            )));
-        }
-    } else {
-        lines.push(Line::from(Span::styled(
-            "s или кнопка «Запустить» — начать · интервал по умолчанию 1 мин",
-            Style::default().fg(Color::DarkGray),
-        )));
-    }
-    if app.scheduler_busy {
+    if job.busy {
         lines.push(Line::from(Span::styled(
             "выполняется запрос к модели…",
             Style::default().fg(Color::Yellow),
         )));
     }
-    if app.scheduler_reading {
+    if job.reading {
         lines.push(Line::from(Span::styled(
             "чтение файла через MCP…",
             Style::default().fg(Color::Yellow),
         )));
     }
-    if let Some(started) = &app.scheduler.last_started_at {
+    if let Some(started) = &job.last_started_at {
         lines.push(Line::from(format!(
             "последний запуск: {}",
             started.format("%Y-%m-%d %H:%M:%S")
         )));
     }
-    if let Some(file_name) = &app.scheduler.last_file {
+    if let Some(file_name) = &job.last_file {
         lines.push(Line::from(Span::styled(
             format!("файл: {}", scheduler::result_path(file_name).display()),
             Style::default().fg(Color::Green),
         )));
     }
-    if let Some(error) = &app.scheduler.last_error {
+    if let Some(error) = &job.last_error {
         lines.push(Line::from(Span::styled(
             format!("ошибка: {error}"),
             Style::default().fg(Color::Red),
         )));
     }
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" Планировщик ");
     frame.render_widget(
         Paragraph::new(lines)
-            .block(block)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(format!(" Задача #{} ", job.id)),
+            )
             .wrap(Wrap { trim: false }),
         area,
     );
@@ -2342,21 +2796,25 @@ fn draw_scheduler_status(frame: &mut ratatui::Frame, area: Rect, app: &App) {
 
 fn draw_scheduler_task(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
     let focused = app.scheduler_focus == SchedulerFocus::Task;
+    let job = app.scheduler.selected();
     let title = if app.scheduler_editing && focused {
-        " Фоновая задача · ввод · Enter завершить · Esc выйти "
+        " Текст задачи · ввод · Enter завершить · Esc выйти "
     } else {
-        " Фоновая задача "
+        " Текст задачи "
     };
-    let line = if app.scheduler_task.is_empty() {
-        Line::from(Span::styled(
+    let line = match job {
+        None => Line::from(Span::styled(
+            "Нет задачи — нажмите a",
+            Style::default().fg(Color::DarkGray),
+        )),
+        Some(job) if job.task.is_empty() => Line::from(Span::styled(
             "> например: собирай новости по экономике в мире",
             Style::default().fg(Color::DarkGray),
-        ))
-    } else {
-        Line::from(vec![
+        )),
+        Some(job) => Line::from(vec![
             Span::styled("> ", accent()),
-            Span::raw(app.scheduler_task.clone()),
-        ])
+            Span::raw(job.task.clone()),
+        ]),
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -2364,8 +2822,11 @@ fn draw_scheduler_task(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
         .border_style(pane_border_style(focused));
     frame.render_widget(Paragraph::new(line).block(block), area);
     app.scheduler_task_area = area;
-    if focused && app.scheduler_editing {
-        set_input_cursor(frame, area, app.scheduler_task.chars().count());
+    if focused
+        && app.scheduler_editing
+        && let Some(selected) = app.scheduler.selected()
+    {
+        set_input_cursor(frame, area, selected.task.chars().count());
     }
 }
 
@@ -2399,7 +2860,14 @@ fn draw_scheduler_controls(frame: &mut ratatui::Frame, area: Rect, app: &mut App
     }
 
     app.scheduler_button_area = chunks[1];
-    let (label, color) = if app.scheduler.running {
+    let running = app
+        .scheduler
+        .selected()
+        .map(|job| job.running)
+        .unwrap_or(false);
+    let (label, color) = if app.scheduler.selected().is_none() {
+        ("нет задачи", Color::DarkGray)
+    } else if running {
         ("■ Остановить", Color::Red)
     } else {
         ("▶ Запустить", Color::Green)
@@ -2421,15 +2889,15 @@ fn draw_scheduler_controls(frame: &mut ratatui::Frame, area: Rect, app: &mut App
 
     let hints = vec![
         Line::from(Span::styled(
-            "Tab — поле · Enter — редактировать",
+            "Tab — фокус · ↑↓ — выбор задачи",
             Style::default().fg(Color::Gray),
         )),
         Line::from(Span::styled(
-            "s — старт/стоп · r — запустить сейчас",
+            "a — добавить · d — удалить · s — старт/стоп",
             Style::default().fg(Color::Gray),
         )),
         Line::from(Span::styled(
-            "l — прочитать последний файл через MCP",
+            "r — сейчас · l — чтение через MCP",
             Style::default().fg(Color::DarkGray),
         )),
     ];
@@ -2440,8 +2908,9 @@ fn draw_scheduler_controls(frame: &mut ratatui::Frame, area: Rect, app: &mut App
 }
 
 fn draw_scheduler_result(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
+    let job = app.scheduler.selected();
     let mut lines: Vec<Line<'static>> = Vec::new();
-    match &app.scheduler.last_result {
+    match job.and_then(|job| job.last_result.as_ref()) {
         Some(text) if !text.trim().is_empty() => push_text(&mut lines, text, 1),
         Some(_) => lines.push(Line::from(Span::styled(
             "Модель вернула пустой ответ.",
@@ -2449,18 +2918,20 @@ fn draw_scheduler_result(frame: &mut ratatui::Frame, area: Rect, app: &mut App) 
         ))),
         None => {
             lines.push(Line::from(Span::styled(
-                "Здесь появится содержимое файла результатов.",
+                "Здесь появится содержимое файла результатов выбранной задачи.",
                 Style::default().fg(Color::Gray),
             )));
             lines.push(Line::from(Span::styled(
-                "Запись и чтение идут через MCP results; l — перечитать последний файл.",
+                "Запись и чтение идут через MCP results; l — перечитать файл.",
                 Style::default().fg(Color::DarkGray),
             )));
         }
     }
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" Последний файл (MCP results) ");
+    let title = match job {
+        Some(job) => format!(" Последний файл (MCP results) · задача #{} ", job.id),
+        None => " Последний файл (MCP results) ".into(),
+    };
+    let block = Block::default().borders(Borders::ALL).title(title);
     let paragraph = Paragraph::new(lines)
         .block(block)
         .wrap(Wrap { trim: false });
@@ -2591,8 +3062,9 @@ fn draw_footer(frame: &mut ratatui::Frame, area: Rect, app: &App) {
         Tab::Scheduler if app.scheduler_editing => {
             "ввод текста · Enter завершить · Esc выйти · Tab сменить поле"
         }
+        Tab::Scheduler if app.scheduler_delete_confirm => "y — удалить задачу · n/Esc — отмена",
         Tab::Scheduler => {
-            "Tab поле · Enter редактировать/запустить · s старт/стоп · r сейчас · l чтение через MCP"
+            "↑↓ выбор · a добавить · d удалить · Enter редактировать/запустить · s старт/стоп · r сейчас · l MCP"
         }
     };
     let first = match &app.banner {
@@ -2611,7 +3083,7 @@ fn draw_footer(frame: &mut ratatui::Frame, area: Rect, app: &App) {
     };
     let second = if app.busy {
         " q/Ctrl+C выход · идёт запрос к модели"
-    } else if app.scheduler_busy {
+    } else if app.scheduler.jobs.iter().any(|job| job.busy) {
         " q выход · идёт фоновая задача · 1 Чат · 2 API · 3 MCP · 4 Планировщик"
     } else {
         " q выход · 1 Чат · 2 API · 3 MCP · 4 Планировщик"
@@ -2790,9 +3262,11 @@ mod tests {
     fn scheduler_defaults_to_one_minute() {
         let app = app();
         assert_eq!(app.scheduler_interval, "1");
-        assert_eq!(app.scheduler.interval_minutes, 1);
-        assert!(!app.scheduler.running);
-        assert!(app.scheduler.next_run_at.is_none());
+        assert_eq!(app.scheduler.len(), 1);
+        let job = app.scheduler.selected().expect("задача по умолчанию");
+        assert_eq!(job.interval_minutes, 1);
+        assert!(!job.running);
+        assert!(job.next_run_at.is_none());
     }
 
     #[test]
@@ -3129,7 +3603,10 @@ mod tests {
         }
         assert_eq!(handle_key(&mut app, key(KeyCode::Enter)), Action::None);
         assert!(!app.scheduler_editing);
-        assert_eq!(app.scheduler_task, "собирай новости по экономике");
+        assert_eq!(
+            app.scheduler.selected().unwrap().task,
+            "собирай новости по экономике"
+        );
 
         assert_eq!(handle_key(&mut app, key(KeyCode::Tab)), Action::None);
         assert_eq!(app.scheduler_focus, SchedulerFocus::Interval);
@@ -3140,6 +3617,7 @@ mod tests {
         }
         assert_eq!(handle_key(&mut app, key(KeyCode::Enter)), Action::None);
         assert_eq!(app.scheduler_interval, "5");
+        assert_eq!(app.scheduler.selected().unwrap().interval_minutes, 5);
 
         assert_eq!(handle_key(&mut app, key(KeyCode::Tab)), Action::None);
         assert_eq!(app.scheduler_focus, SchedulerFocus::Button);
@@ -3158,36 +3636,87 @@ mod tests {
     }
 
     #[test]
-    fn scheduler_starts_and_stops_without_network() {
+    fn scheduler_tab_adds_deletes_and_selects_jobs() {
         let mut app = app();
-        app.scheduler_task = "собирай новости по экономике".into();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.tab = Tab::Scheduler;
+
+        assert_eq!(handle_key(&mut app, key(KeyCode::Char('a'))), Action::None);
+        assert_eq!(app.scheduler.len(), 2);
+        assert_eq!(app.scheduler.selected, 1);
+        assert!(app.scheduler_editing);
+        for ch in "вторая задача".chars() {
+            handle_key(&mut app, key(KeyCode::Char(ch)));
+        }
+        assert_eq!(handle_key(&mut app, key(KeyCode::Enter)), Action::None);
+        assert_eq!(app.scheduler.selected().unwrap().task, "вторая задача");
+
+        assert_eq!(handle_key(&mut app, key(KeyCode::Esc)), Action::None);
+        assert_eq!(app.scheduler_focus, SchedulerFocus::List);
+        assert_eq!(handle_key(&mut app, key(KeyCode::Up)), Action::None);
+        assert_eq!(app.scheduler.selected, 0);
+        assert_eq!(handle_key(&mut app, key(KeyCode::Down)), Action::None);
+        assert_eq!(app.scheduler.selected, 1);
+
+        assert_eq!(handle_key(&mut app, key(KeyCode::Char('d'))), Action::None);
+        assert!(app.scheduler_delete_confirm);
+        assert_eq!(handle_key(&mut app, key(KeyCode::Char('y'))), Action::None);
+        assert_eq!(app.scheduler.len(), 1);
+        assert!(!app.scheduler_delete_confirm);
+        assert_eq!(app.scheduler.selected_id(), Some(1));
+    }
+
+    #[test]
+    fn scheduler_starts_multiple_jobs_independently() {
+        let mut app = app();
+        let first_id = app.scheduler.selected_id().unwrap();
+        app.scheduler.selected_mut().unwrap().task = "собирай новости".into();
         app.scheduler_interval = "5".into();
+        let (job_id, _, first_stop) = app.start_scheduler_job().unwrap();
+        assert_eq!(job_id, first_id);
 
-        let stop = app.start_scheduler().unwrap();
-        assert!(app.scheduler.running);
-        assert_eq!(app.scheduler.interval_minutes, 5);
-        assert_eq!(app.scheduler.task, "собирай новости по экономике");
-        assert!(app.scheduler.next_run_at.is_some());
+        let index = app.add_scheduler_job();
+        assert_eq!(index, 1);
+        let second_id = app.scheduler.selected_id().unwrap();
+        assert_ne!(first_id, second_id);
+        app.scheduler.selected_mut().unwrap().task = "следи за курсом".into();
+        app.scheduler_interval = "1".into();
+        let (job_id, _, second_stop) = app.start_scheduler_job().unwrap();
+        assert_eq!(job_id, second_id);
 
-        app.stop_scheduler();
-        assert!(!app.scheduler.running);
-        assert!(app.scheduler.next_run_at.is_none());
-        assert!(stop.load(std::sync::atomic::Ordering::Relaxed));
+        let first = app.scheduler.get(first_id).unwrap();
+        let second = app.scheduler.get(second_id).unwrap();
+        assert!(first.running);
+        assert!(second.running);
+        assert_eq!(first.interval_minutes, 5);
+        assert_eq!(second.interval_minutes, 1);
+        assert!(first.next_run_at.is_some());
+        assert!(second.next_run_at.is_some());
+
+        app.stop_scheduler_job(first_id);
+        assert!(!app.scheduler.get(first_id).unwrap().running);
+        assert!(app.scheduler.get(second_id).unwrap().running);
+        assert!(first_stop.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!second_stop.load(std::sync::atomic::Ordering::Relaxed));
+
+        app.stop_all_schedulers();
+        assert!(!app.scheduler.get(second_id).unwrap().running);
+        assert!(second_stop.load(std::sync::atomic::Ordering::Relaxed));
     }
 
     #[test]
     fn scheduler_rejects_invalid_configuration() {
         let mut app = app();
-        app.scheduler_task = "задача".into();
+        app.scheduler.selected_mut().unwrap().task = "задача".into();
 
         app.scheduler_interval = "0".into();
-        assert!(app.start_scheduler().is_err());
+        assert!(app.start_scheduler_job().is_err());
         app.scheduler_interval = "abc".into();
-        assert!(app.start_scheduler().is_err());
+        assert!(app.start_scheduler_job().is_err());
         app.scheduler_interval = "1".into();
-        app.scheduler_task = "   ".into();
-        assert!(app.start_scheduler().is_err());
-        assert!(!app.scheduler.running);
+        app.scheduler.selected_mut().unwrap().task = "   ".into();
+        assert!(app.start_scheduler_job().is_err());
+        assert!(!app.scheduler.selected().unwrap().running);
     }
 
     #[test]
@@ -3223,24 +3752,28 @@ mod tests {
     fn scheduler_ticker_fires_and_stops() {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
-        spawn_scheduler_ticker(tx, stop.clone(), Duration::from_millis(50), 7);
+        spawn_scheduler_ticker(tx, stop.clone(), Duration::from_millis(50), 7, 11);
 
         match rx.recv_timeout(Duration::from_secs(2)).expect("первый тик") {
             AppEvent::SchedulerTick {
+                job_id,
                 generation,
                 iteration,
             } => {
-                assert_eq!(generation, 7);
+                assert_eq!(job_id, 7);
+                assert_eq!(generation, 11);
                 assert_eq!(iteration, 1);
             }
             other => panic!("неожиданное событие: {other:?}"),
         }
         match rx.recv_timeout(Duration::from_secs(2)).expect("второй тик") {
             AppEvent::SchedulerTick {
+                job_id,
                 generation,
                 iteration,
             } => {
-                assert_eq!(generation, 7);
+                assert_eq!(job_id, 7);
+                assert_eq!(generation, 11);
                 assert_eq!(iteration, 2);
             }
             other => panic!("неожиданное событие: {other:?}"),
@@ -3259,8 +3792,9 @@ mod tests {
         let mut terminal = Terminal::new(backend).unwrap();
         let mut app = app();
         app.tab = Tab::Scheduler;
-        app.scheduler_task = "собирай новости по экономике".into();
-        app.scheduler.last_result = Some("Экономика: главное за день.".into());
+        app.scheduler.selected_mut().unwrap().task = "собирай новости по экономике".into();
+        app.scheduler.selected_mut().unwrap().last_result =
+            Some("Экономика: главное за день.".into());
         terminal
             .draw(|frame| render_for_test(frame, &mut app))
             .unwrap();
@@ -3272,7 +3806,8 @@ mod tests {
             .collect::<Vec<_>>()
             .join("");
         assert!(text.contains("Планировщик"));
-        assert!(text.contains("Фоновая задача"));
+        assert!(text.contains("Задачи"));
+        assert!(text.contains("Текст задачи"));
         assert!(text.contains("Интервал (мин)"));
         assert!(text.contains("Запустить"));
         assert!(text.contains("собирай новости по экономике"));
@@ -3280,7 +3815,7 @@ mod tests {
         assert!(text.contains("MCP results:"));
         assert!(text.contains("Экономика: главное за день."));
 
-        app.start_scheduler().unwrap();
+        app.start_scheduler_job().unwrap();
         terminal
             .draw(|frame| render_for_test(frame, &mut app))
             .unwrap();
@@ -3294,5 +3829,34 @@ mod tests {
             .join("");
         assert!(text.contains("Остановить"));
         assert!(text.contains("работает"));
+    }
+
+    #[test]
+    fn scheduler_tab_renders_multiple_jobs() {
+        let backend = TestBackend::new(140, 42);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut app = app();
+        app.tab = Tab::Scheduler;
+        app.scheduler.selected_mut().unwrap().task = "первая задача".into();
+        let second = app.add_scheduler_job();
+        app.scheduler.jobs[second].task = "вторая задача".into();
+        app.scheduler.jobs[second].interval_minutes = 7;
+        app.select_scheduler_job(0);
+        terminal
+            .draw(|frame| render_for_test(frame, &mut app))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<Vec<_>>()
+            .join("");
+        assert!(text.contains("#1"));
+        assert!(text.contains("#2"));
+        assert!(text.contains("первая задача"));
+        assert!(text.contains("вторая задача"));
+        assert!(text.contains("7 мин"));
     }
 }
