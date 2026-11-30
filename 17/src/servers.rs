@@ -48,16 +48,16 @@ impl ServerConfig {
     }
 
     pub fn command_line(&self) -> String {
-        let mut parts = vec![self.command.clone()];
-        parts.extend(self.args.iter().cloned());
+        let mut parts = vec![expand_exe(&self.command)];
+        parts.extend(self.args.iter().map(|arg| expand_exe(arg)));
         parts.join(" ")
     }
 
     pub fn to_mcp_config(&self) -> McpConfig {
         McpConfig {
             label: self.label.clone(),
-            command: self.command.clone(),
-            args: self.args.clone(),
+            command: expand_exe(&self.command),
+            args: self.args.iter().map(|arg| expand_exe(arg)).collect(),
             env: self
                 .env
                 .iter()
@@ -396,6 +396,19 @@ fn has_env(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// `{exe}` в команде/аргументах заменяется на текущий бинарник. Так
+/// встроенный NewsAPI MCP-сервер (`lab16 news-mcp`) не зависит от пути
+/// `target/debug/lab16` и работает и после `cargo run`, и после `cargo build`.
+fn expand_exe(value: &str) -> String {
+    if !value.contains("{exe}") {
+        return value.to_string();
+    }
+    let exe = std::env::current_exe()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|_| "lab16".into());
+    value.replace("{exe}", &exe)
+}
+
 /// `LAB17_MCP_CONFIG` → `mcp-servers.json` рядом с `Cargo.toml`, то есть
 /// всегда внутри `17/`. Путь не зависит от текущего каталога запуска.
 pub fn default_config_path() -> PathBuf {
@@ -418,6 +431,23 @@ mod tests {
         assert_eq!(config.label, "github");
         assert!(!config.command.is_empty());
         assert!(config.auto_connect);
+    }
+
+    #[test]
+    fn expands_exe_placeholder() {
+        let config = ServerConfig {
+            label: "news".into(),
+            command: "{exe}".into(),
+            args: vec!["news-mcp".into()],
+            env: BTreeMap::new(),
+            auto_connect: false,
+        };
+        let rendered = config.command_line();
+        assert!(!rendered.contains("{exe}"));
+        assert!(rendered.ends_with("news-mcp"));
+        let mcp = config.to_mcp_config();
+        assert!(!mcp.command.contains("{exe}"));
+        assert_eq!(mcp.args, vec!["news-mcp"]);
     }
 
     #[test]

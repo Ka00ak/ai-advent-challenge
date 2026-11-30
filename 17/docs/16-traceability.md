@@ -28,4 +28,5 @@ cargo test --test live_github -- --ignored --nocapture
 ```
 
 Результат Дня 16: `cargo test` — 29 passed, 1 ignored; живой GitHub-тест —
-passed. Результат Дня 17: `cargo test` — 35 passed, 0 ignored.
+passed. Результат Дня 17: `cargo test` — 46 passed (45 unit +
+1 интеграционный), 1 ignored (живой NewsAPI-тест).

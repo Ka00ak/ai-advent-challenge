@@ -1,12 +1,16 @@
 # AGENTS.md — реализация Дня 17
 
 Ты работаешь над **Днём 17: управление MCP-серверами** на **Rust + ratatui**.
-Источник истины — `README.md`, `docs/16-mcp.md`, `docs/17-mcp-manager.md`.
+Источник истины — `README.md`, `docs/16-mcp.md`, `docs/17-mcp-manager.md`,
+`docs/17-news-mcp.md`.
 
 ## 1. Жёсткие требования
 
 - MCP-клиент — официальный Rust SDK `rmcp` (stdio, `TokioChildProcess`).
-- Сервер — GitHub MCP (`@modelcontextprotocol/server-github` по умолчанию).
+- MCP-серверы — GitHub MCP (`@modelcontextprotocol/server-github`) и
+  локальный NewsAPI MCP (`lab16 news-mcp`, три инструмента `news_*`).
+- NewsAPI-ключ берётся только из `NEWS_API_KEY`; не писать его в
+  `mcp-servers.json`, аргументы процесса и логи.
 - Локальные инструменты — из Дня 6: `calculate`, `get_current_time`,
   `convert_currency`.
 - Схемы локальных и MCP-инструментов уходят в один запрос к модели; модель
@@ -20,8 +24,9 @@
   подключать/отключать сервер, добавлять и удалять записи. Список серверов
   хранится прямо в проекте — `mcp-servers.json` (или `LAB17_MCP_CONFIG`).
 - UI и сообщения — на русском.
-- Тесты не должны требовать сети по умолчанию. Подключение MCP проверяется
-  вручную через `cargo run -- mcp tools`.
+- Тесты не должны требовать сети по умолчанию. Живой NewsAPI-тест —
+  `#[ignore]`; GitHub/News MCP вручную проверяются через `cargo run -- tui`
+  (вкладка `3 MCP`) и `cargo run -- mcp tools`.
 
 ## 2. Гейт
 
@@ -39,13 +44,16 @@ cargo run -- tui
 cargo run -- mcp tools
 cargo run -- mcp call search_repositories '{"query":"repo:rust-lang/rust","perPage":1}'
 cargo run -- chat "..."
+cargo run -- news-mcp           # локальный NewsAPI MCP по stdio
+NEWS_API_KEY=... cargo test news_mcp::tests::live_news_search -- --ignored --nocapture
 LAB16_MCP_DISABLE=1 cargo run -- tui
 ```
 
 ## 4. Перед изменениями
 
-1. Прочитай `docs/16-mcp.md` и `docs/16-traceability.md`.
+1. Прочитай `docs/16-mcp.md`, `docs/17-mcp-manager.md`,
+   `docs/17-news-mcp.md`.
 2. Проверь, что новые инструменты попадают и в `schemas()`, и в `execute()`.
-3. Не логируй API-ключи и GitHub-токены в request body/логи.
+3. Не логируй API-ключи, `NEWS_API_KEY` и GitHub-токены в request body/логи.
 4. Добавь unit/integration-тест вместе с изменением.
 5. Обнови трассировку и, при необходимости, `docs/results/`.

@@ -58,6 +58,9 @@ enum Command {
         #[command(subcommand)]
         command: McpCommand,
     },
+    /// Запустить локальный NewsAPI MCP-сервер по stdio (вызывается клиентом).
+    #[command(hide = true)]
+    NewsMcp,
 }
 
 #[derive(Debug, Subcommand)]
@@ -106,6 +109,17 @@ pub fn run() -> i32 {
             hide_request,
         ),
         Command::Mcp { command } => run_mcp(command),
+        Command::NewsMcp => run_news_mcp(),
+    }
+}
+
+fn run_news_mcp() -> i32 {
+    match crate::news_mcp::serve() {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("Ошибка NewsAPI MCP-сервера: {error}");
+            3
+        }
     }
 }
 

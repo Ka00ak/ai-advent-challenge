@@ -10,6 +10,13 @@ stdio, получает от них список инструментов и п�
 прямо в TUI, а также добавить новый или удалить существующий. Подключённые
 серверы сразу попадают в каталог инструментов следующего запроса к модели.
 
+По умолчанию одновременно работают два MCP-сервера:
+
+- **GitHub MCP** — репозитории, файлы, issue, коммиты;
+- **NewsAPI MCP** — локальный stdio-сервер `lab16 news-mcp`, который даёт
+  `news_search`, `news_top_headlines` и `news_sources` через
+  [newsapi.org](https://newsapi.org). Ключ читается из `NEWS_API_KEY`.
+
 **Стек:** Rust 2024 (1.88+), ratatui + crossterm, официальный Rust MCP SDK
 [`rmcp`](https://crates.io/crates/rmcp) 3.11, tokio, reqwest (blocking, rustls),
 clap, serde, chrono.
@@ -35,8 +42,13 @@ cd 17
 cargo build
 
 export DEEPSEEK_API_KEY=...
+export NEWS_API_KEY=...        # ключ с https://newsapi.org
 cargo run -- tui
 ```
+
+`NEWS_API_KEY` нужен только NewsAPI MCP-серверу. Если ключ не задан, сервер
+всё равно подключается и показывает инструменты, но их вызовы возвращают
+понятную ошибку.
 
 MCP-диагностика:
 
@@ -69,33 +81,85 @@ cargo run -- chat "Через GitHub MCP найди количество реп�
 total_count = 31, 31 * 3 = 93.
 ```
 
+## NewsAPI MCP
+
+Локальный сервер запускается той же командой `lab16`, но в режиме
+`news-mcp`; в `mcp-servers.json` это записывается так:
+
+```json
+{
+  "label": "news",
+  "command": "{exe}",
+  "args": ["news-mcp"],
+  "env": {},
+  "auto_connect": true
+}
+```
+
+`{exe}` подставляется в путь текущего бинарника, поэтому не нужно вручную
+указывать `target/debug/lab16`.
+
+Инструменты:
+
+| Инструмент | NewsAPI endpoint | Назначение |
+|---|---|---|
+| `news_search` | `/v2/everything` | поиск по ключевым словам, языку, датам, сортировке |
+| `news_top_headlines` | `/v2/top-headlines` | главные новости по стране, категории или запросу |
+| `news_sources` | `/v2/sources` | список источников и их id |
+
+Пример смешанной задачи GitHub + NewsAPI:
+
+```sh
+cargo run -- chat "Через news_search найди 3 свежие новости про Rust \
+(language=ru, page_size=3). Через GitHub MCP найди total_count репозиториев \
+по запросу 'rust'. С помощью calculate посчитай, во сколько раз total_count \
+больше числа новостей. Ответь коротко."
+```
+
+Ключ уходит в NewsAPI только заголовком `X-Api-Key`; он не печатается,
+не попадает в аргументы процесса и не сохраняется в `mcp-servers.json`.
+
+Живой тест сервера:
+
+```sh
+NEWS_API_KEY=... cargo test news_mcp::tests::live_news_search -- --ignored --nocapture
+```
+
+Фактический смешанный прогон: `news_search` + `search_repositories` +
+`calculate` в одном ходе, `total_count = 731196`, `731196 * 2 = 1462392`.
+Подробности: [`docs/results/day17-news-live.md`](docs/results/day17-news-live.md).
+
 ## Что происходит под капотом
 
 ```text
-GitHub MCP server (npx @modelcontextprotocol/server-github)
-        │  stdio JSON-RPC
-        ▼
-rmcp::TokioChildProcess → McpClient (connect, list_all_tools, call_tool)
-        │
-        ├── 26 схем MCP ─┐
-        │                ├── ToolCatalog.schemas() → ChatRequest.tools[29]
-День 6: 3 схемы ─────────┘                             │
-                                                       ▼
-                                        DeepSeek Chat Completions
-                                                       │ tool_calls
-                                                       ▼
-                             ToolCatalog.execute(name, arguments)
-                               ├── local: calculator/time/currency
-                               └── mcp:   McpClient.call_tool
-                                                       │
-                                                       ▼
-                                  ChatMessage::tool_result → следующий запрос
+GitHub MCP (npx @modelcontextprotocol/server-github)   News MCP (lab16 news-mcp)
+        │ stdio JSON-RPC                                      │ stdio JSON-RPC
+        └──────────────┬──────────────────────────────────────┘
+                       ▼
+        rmcp::TokioChildProcess → два McpClient
+                       │
+        ├── GitHub: 26 схем ─┐
+        ├── News:    3 схемы ├── ToolCatalog.schemas() → ChatRequest.tools[32]
+День 6: 3 схемы ────────────┘                              │
+                                                           ▼
+                                            DeepSeek Chat Completions
+                                                           │ tool_calls
+                                                           ▼
+                                 ToolCatalog.execute(name, arguments)
+                                   ├── local: calculator/time/currency
+                                   ├── github: GitHub MCP call_tool
+                                   └── news:   News MCP call_tool
+                                                           │
+                                                           ▼
+                                      ChatMessage::tool_result → следующий запрос
 ```
 
 - `src/mcp.rs` — MCP-клиент на `rmcp`: запуск дочернего процесса, initialize,
   `tools/list`, `tools/call`, `tools`-схемы, корректное закрытие.
-- `src/catalog.rs` — единый каталог: 3 локальных инструмента + инструменты MCP,
-  исполнение по имени.
+- `src/news_mcp.rs` — локальный NewsAPI MCP-сервер: три инструмента,
+  HTTP-клиент NewsAPI, ключ из `NEWS_API_KEY`.
+- `src/catalog.rs` — единый каталог: 3 локальных инструмента + инструменты всех
+  подключённых MCP-серверов, исполнение по имени.
 - `src/agent.rs` — tool-loop Дня 6: схемы в запросе, выбор модели, результаты
   инструментов обратно в модель; каждый HTTP-обмен сохраняется в `Exchange`.
 - `src/llm.rs` — OpenAI-совместимые DTO, `build_body` с точным телом запроса.
@@ -113,6 +177,8 @@ rmcp::TokioChildProcess → McpClient (connect, list_all_tools, call_tool)
 | `DEEPSEEK_API_KEY`, `KIMI_API_KEY`, `LAB16_API_KEY` | ключ модели |
 | `LAB16_BASE_URL`, `LAB16_MODEL` | OpenAI-совместимый endpoint и модель |
 | `GITHUB_PERSONAL_ACCESS_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN` | токен GitHub (необязателен для публичного чтения, расширяет лимиты) |
+| `NEWS_API_KEY` | ключ [NewsAPI](https://newsapi.org) для локального `news-mcp` |
+| `NEWS_API_BASE_URL` | другой base URL NewsAPI (по умолчанию `https://newsapi.org`) |
 | `LAB16_MCP_COMMAND`, `LAB16_MCP_ARGS` | перекрыть команду GitHub-сервера в TUI и CLI |
 | `LAB17_MCP_CONFIG` | другой путь к JSON-конфигурации серверов |
 | `LAB16_MCP_DISABLE=1`, `--no-mcp` | оставить только локальные инструменты |
@@ -139,10 +205,20 @@ npx -y @modelcontextprotocol/server-github
       "args": ["-y", "@modelcontextprotocol/server-github"],
       "env": {},
       "auto_connect": true
+    },
+    {
+      "label": "news",
+      "command": "{exe}",
+      "args": ["news-mcp"],
+      "env": {},
+      "auto_connect": true
     }
   ]
 }
 ```
+
+`{exe}` заменяется на путь текущего бинарника `lab16`; так локальный
+NewsAPI-сервер запускается без привязки к `target/debug`.
 
 Токены лучше не записывать в файл: сервер наследует окружение процесса,
 поэтому достаточно экспортировать `GITHUB_PERSONAL_ACCESS_TOKEN`.
@@ -193,8 +269,14 @@ cargo build
 cargo test
 ```
 
-- 35 unit-тестов, все без сети;
-- тесты реестра серверов: JSON round-trip, добавление/удаление, пустой реестр;
+- 45 unit-тестов и 1 интеграционный тест без внешней сети; 1 живой тест
+  NewsAPI помечен `#[ignore]`;
+- интеграционный тест `tests/news_mcp.rs` поднимает настоящий
+  `lab16 news-mcp` и проверяет `initialize` + `tools/list`;
+- тесты реестра серверов: JSON round-trip, добавление/удаление, пустой реестр,
+  подстановка `{exe}`;
+- тесты News MCP: схемы трёх инструментов, параметры запросов, компактные
+  ответы, заголовок `X-Api-Key`, ошибка без ключа, локальный HTTP-mock;
 - тесты TUI: три вкладки, форма добавления сервера, отрисовка списка и
   инструментов;
 - живая проверка GitHub MCP выполняется вручную:
@@ -213,6 +295,8 @@ cargo run -- mcp tools
 
 - Пакет `@modelcontextprotocol/server-github` архивный и запускается без
   токена с лимитами GitHub API; для записи/приватных данных нужен токен.
+- NewsAPI Developer-план ограничен по числу запросов в сутки и отдаёт
+  новости с задержкой; для production нужен подходящий тариф.
 - В запрос уходят схемы всех инструментов всех подключённых серверов: это
   заметный объём (≈5,8 тыс. токенов для одного GitHub MCP). Фильтрация
   набора — следующий шаг.

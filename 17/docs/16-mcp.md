@@ -71,6 +71,10 @@ MCP-сервер: github-mcp-server 0.6.2 · протокол 2024-11-05
 Итого **29 функций** в `ChatRequest.tools`. При совпадении имён локальный
 инструмент имеет приоритет; в текущем наборе коллизий нет.
 
+День 17 добавил второй сервер — локальный NewsAPI MCP с тремя `news_*`
+инструментами, поэтому текущий запрос содержит уже 32 схемы. Подробности:
+[`17-news-mcp.md`](17-news-mcp.md).
+
 ```rust
 pub fn execute(&self, name: &str, arguments: &Value) -> Value {
     if self.local.contains(name) {

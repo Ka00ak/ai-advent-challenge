@@ -12,6 +12,7 @@ pub mod cli;
 pub mod domain;
 pub mod llm;
 pub mod mcp;
+pub mod news_mcp;
 pub mod servers;
 pub mod settings;
 pub mod tools;
