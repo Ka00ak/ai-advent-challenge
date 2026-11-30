@@ -16,6 +16,11 @@ pub struct ToolSchema {
     /// Откуда инструмент: local (День 6) или mcp (GitHub MCP).
     #[serde(default)]
     pub source: ToolSource,
+    /// Метка MCP-сервера, который объявил инструмент. Нужна, чтобы показать
+    /// модель и пользователю, какое соединение обслуживает вызов, и разрулить
+    /// одинаковые имена инструментов на разных серверах.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -304,6 +309,7 @@ mod tests {
             description: "desc".into(),
             parameters: json!({"type": "object", "properties": {}}),
             source,
+            server: None,
         }
     }
 

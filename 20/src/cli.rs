@@ -17,7 +17,7 @@ use crate::tui;
 #[command(
     name = "lab16",
     version,
-    about = "День 19: пайплайн из MCP-инструментов, планировщик, MCP-серверы и инструменты Дня 6"
+    about = "День 20: оркестрация MCP-серверов, параллельный пайплайн, планировщик и инструменты Дня 6"
 )]
 struct Cli {
     /// OpenAI-совместимый base URL (по умолчанию DeepSeek).
@@ -64,6 +64,9 @@ enum Command {
     /// Запустить локальный MCP-сервер файлов планировщика по stdio.
     #[command(hide = true)]
     ResultsMcp,
+    /// Запустить fixture MCP-сервер для интеграционных тестов по stdio.
+    #[command(hide = true)]
+    FixtureMcp,
 }
 
 #[derive(Debug, Subcommand)]
@@ -114,6 +117,7 @@ pub fn run() -> i32 {
         Command::Mcp { command } => run_mcp(command),
         Command::NewsMcp => run_news_mcp(),
         Command::ResultsMcp => run_results_mcp(),
+        Command::FixtureMcp => run_fixture_mcp(),
     }
 }
 
@@ -132,6 +136,16 @@ fn run_results_mcp() -> i32 {
         Ok(()) => 0,
         Err(error) => {
             eprintln!("Ошибка MCP-сервера результатов: {error}");
+            3
+        }
+    }
+}
+
+fn run_fixture_mcp() -> i32 {
+    match crate::fixture_mcp::serve() {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("Ошибка fixture MCP-сервера: {error}");
             3
         }
     }

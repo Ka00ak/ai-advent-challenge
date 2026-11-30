@@ -3,7 +3,7 @@ name = "lab16"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-description = "День 19 — пайплайн из MCP-инструментов в TUI с планировщиком, режимами сбоев и остановкой на пустых данных (Rust)"
+description = "День 20 — оркестрация нескольких MCP-серверов: маршрутизация инструментов, параллельный пайплайн и устойчивость к отказу сервера (Rust)"
 
 [dependencies]
 ratatui = { version = "0.29", features = ["unstable-rendered-line-info"] }

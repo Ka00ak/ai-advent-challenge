@@ -115,6 +115,7 @@ impl McpTool {
             description: self.description.clone(),
             parameters: self.input_schema.clone(),
             source: ToolSource::Mcp,
+            server: None,
         }
     }
 }
@@ -227,6 +228,12 @@ impl McpClient {
 
     pub fn config(&self) -> &McpConfig {
         &self.config
+    }
+
+    /// Метка сервера из конфигурации. Используется для квалификации
+    /// одинаковых имён инструментов на разных соединениях.
+    pub fn label(&self) -> &str {
+        &self.config.label
     }
 
     pub fn server(&self) -> &McpServerInfo {
@@ -353,6 +360,7 @@ mod tests {
         let schema = tool.to_schema();
         assert_eq!(schema.name, "search_repositories");
         assert_eq!(schema.source, ToolSource::Mcp);
+        assert_eq!(schema.server, None);
         assert_eq!(schema.parameters["properties"]["query"]["type"], "string");
     }
 

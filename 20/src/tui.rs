@@ -3,9 +3,10 @@
 //! к модели, включая схемы локальных инструментов и MCP-серверов. В MCP-вкладке
 //! серверы можно просматривать, подключать, добавлять и удалять. Планировщик
 //! запускает несколько фоновых задач по таймерам и сохраняет каждый ответ в
-//! отдельный файл. Пайплайн выполняет цепочку news_search → news_summarize →
-//! results_save через тот же Agent/LLM, показывает шаги и позволяет ломать
-//! цепочку режимами инструментов.
+//! отдельный файл. Пайплайн выполняет две параллельные ветки
+//! (`search_repositories → list_issues` и `news_search → news_summarize`),
+//! затем `results_save`, показывает шаги и позволяет ломать цепочку режимами
+//! инструментов.
 
 use std::collections::HashMap;
 use std::io::stdout;
@@ -36,7 +37,8 @@ use crate::domain::{ChatMessage, Exchange, Role};
 use crate::llm::ReqwestClient;
 use crate::mcp::McpClient;
 use crate::pipeline::{
-    self, PipelineAgent, PipelineControl, PipelineEvent, PipelineState, PipelineStatus, StepKind,
+    self, PipelineAgent, PipelineControl, PipelineEvent, PipelineSink, PipelineState,
+    PipelineStatus, StepKind,
 };
 use crate::results_mcp;
 use crate::scheduler::{self, SavedRun, SchedulerState};
@@ -313,6 +315,7 @@ enum AppEvent {
     },
     PipelineExchange {
         generation: u64,
+        step: usize,
         exchange: Exchange,
     },
 }
@@ -743,10 +746,16 @@ impl App {
         if outcome.cancelled {
             self.status = "пайплайн отменён".into();
             self.banner = Some((outcome.message.clone(), false));
+        } else if outcome.ok && outcome.partial {
+            self.status = format!(
+                "пайплайн завершён с предупреждением · репозиториев: {} · новостей: {}/{}",
+                outcome.repositories, outcome.summarized, outcome.articles
+            );
+            self.banner = Some((outcome.message.clone(), true));
         } else if outcome.ok {
             self.status = format!(
-                "пайплайн завершён · саммари: {}/{}",
-                outcome.summarized, outcome.articles
+                "пайплайн завершён · репозиториев: {} · новостей: {}/{}",
+                outcome.repositories, outcome.summarized, outcome.articles
             );
             self.banner = Some((outcome.message.clone(), false));
         } else {
@@ -988,15 +997,12 @@ fn event_loop(
                 }
                 AppEvent::PipelineExchange {
                     generation,
+                    step,
                     exchange,
                 } => {
                     if generation == app.pipeline.generation {
-                        let label = app.pipeline.current_step.map(|index| {
-                            format!(
-                                "пайплайн · шаг {}: {}",
-                                index + 1,
-                                StepKind::ALL[index].title()
-                            )
+                        let label = StepKind::ALL.get(step).map(|kind| {
+                            format!("пайплайн · шаг {}: {}", kind.index() + 1, kind.title())
                         });
                         app.push_exchange_with_label(exchange, label);
                     }
@@ -1011,6 +1017,7 @@ fn event_loop(
             if let Some(control) = app.pipeline_control.take() {
                 control.cancel();
             }
+            app.servers.disconnect_all();
             return Ok(());
         }
     }
@@ -1118,20 +1125,40 @@ fn start_pipeline(app: &mut App, tx: &Sender<AppEvent>, api_key: Option<&String>
             catalog: &catalog,
         };
         let runner = LlmPipelineAgent { agent };
-        let mut notify = |event: PipelineEvent| {
-            let _ = tx.send(AppEvent::Pipeline { generation, event });
+        let sink = TuiPipelineSink {
+            tx: tx.clone(),
+            generation,
         };
-        let mut on_agent_event = |event: AgentEvent| {
-            let _ = match event {
-                AgentEvent::Exchange(exchange) => tx.send(AppEvent::PipelineExchange {
-                    generation,
-                    exchange,
-                }),
-                other => tx.send(AppEvent::Agent(other)),
-            };
-        };
-        let _ = pipeline::run_pipeline(&runner, &control, now, &mut notify, &mut on_agent_event);
+        let _ = pipeline::run_pipeline(&runner, &control, now, &sink);
     });
+}
+
+/// Приёмник событий пайплайна для TUI. `pipeline_event` обновляет вкладку
+/// `5 Пайплайн`, а `agent_event` отправляет реальные HTTP-обмены в `2 API`
+/// с номером шага, из которого они пришли (ветки работают параллельно).
+struct TuiPipelineSink {
+    tx: Sender<AppEvent>,
+    generation: u64,
+}
+
+impl PipelineSink for TuiPipelineSink {
+    fn pipeline_event(&self, event: PipelineEvent) {
+        let _ = self.tx.send(AppEvent::Pipeline {
+            generation: self.generation,
+            event,
+        });
+    }
+
+    fn agent_event(&self, step: usize, event: AgentEvent) {
+        let _ = match event {
+            AgentEvent::Exchange(exchange) => self.tx.send(AppEvent::PipelineExchange {
+                generation: self.generation,
+                step,
+                exchange,
+            }),
+            other => self.tx.send(AppEvent::Agent(other)),
+        };
+    }
 }
 
 /// Реальный LLM-раннер пайплайна: тот же `Agent`, что у чата, с пустой
@@ -1143,6 +1170,10 @@ struct LlmPipelineAgent<'a> {
 impl PipelineAgent for LlmPipelineAgent<'_> {
     fn has_tool(&self, name: &str) -> bool {
         self.agent.catalog.contains(name)
+    }
+
+    fn resolve_tool(&self, name: &str) -> Option<String> {
+        self.agent.catalog.exposed_name(name)
     }
 
     fn run(
@@ -3399,7 +3430,7 @@ fn draw_scheduler_result(frame: &mut ratatui::Frame, area: Rect, app: &mut App) 
 fn draw_pipeline(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(5), Constraint::Min(12)])
+        .constraints([Constraint::Length(6), Constraint::Min(12)])
         .split(area);
     draw_pipeline_summary(frame, chunks[0], app);
 
@@ -3412,8 +3443,8 @@ fn draw_pipeline(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
     let right = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(5),
-            Constraint::Length(8),
+            Constraint::Length(3),
+            Constraint::Length(9),
             Constraint::Min(5),
         ])
         .split(main[1]);
@@ -3427,20 +3458,36 @@ fn draw_pipeline_summary(frame: &mut ratatui::Frame, area: Rect, app: &App) {
         PipelineStatus::Running => Color::Yellow,
         PipelineStatus::Paused => Color::Magenta,
         PipelineStatus::Completed => Color::Green,
+        PipelineStatus::Partial => Color::Cyan,
         PipelineStatus::Failed | PipelineStatus::Cancelled => Color::Red,
         PipelineStatus::Idle => Color::Gray,
     };
-    let current = app
-        .pipeline
-        .current_step
-        .map(|index| {
-            format!(
-                "{} из 3: {}",
-                index + 1,
-                pipeline::StepKind::ALL[index].title()
-            )
-        })
-        .unwrap_or_else(|| "—".into());
+    let current = if app.pipeline.running_steps.is_empty() {
+        "—".to_string()
+    } else {
+        let mut indices = app.pipeline.running_steps.clone();
+        indices.sort_unstable();
+        indices
+            .iter()
+            .map(|index| {
+                format!(
+                    "{} {} ({})",
+                    index + 1,
+                    StepKind::ALL
+                        .get(*index)
+                        .map(|kind| kind.title())
+                        .unwrap_or("шаг"),
+                    StepKind::ALL
+                        .get(*index)
+                        .map(|kind| kind.branch().label())
+                        .unwrap_or("—")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" + ")
+    };
+    let github_ready =
+        app.catalog.contains(pipeline::REPOS_TOOL) && app.catalog.contains(pipeline::ISSUES_TOOL);
     let news_ready = app.catalog.contains(pipeline::SEARCH_TOOL)
         && app.catalog.contains(pipeline::SUMMARIZE_TOOL);
     let results_ready = app.catalog.contains(pipeline::SAVE_TOOL);
@@ -3456,7 +3503,18 @@ fn draw_pipeline_summary(frame: &mut ratatui::Frame, area: Rect, app: &App) {
         Span::raw(app.pipeline.progress()),
         Span::styled(" · сейчас: ", Style::default().fg(Color::DarkGray)),
         Span::raw(current),
-        Span::styled(" · MCP news: ", Style::default().fg(Color::DarkGray)),
+    ]);
+    let second = Line::from(vec![
+        Span::styled("MCP github: ", Style::default().fg(Color::DarkGray)),
+        Span::styled(
+            if github_ready { "да" } else { "нет" },
+            Style::default().fg(if github_ready {
+                Color::Green
+            } else {
+                Color::Red
+            }),
+        ),
+        Span::styled(" · news: ", Style::default().fg(Color::DarkGray)),
         Span::styled(
             if news_ready { "да" } else { "нет" },
             Style::default().fg(if news_ready { Color::Green } else { Color::Red }),
@@ -3470,27 +3528,29 @@ fn draw_pipeline_summary(frame: &mut ratatui::Frame, area: Rect, app: &App) {
                 Color::Red
             }),
         ),
+        Span::styled(" · ветки: ", Style::default().fg(Color::DarkGray)),
+        Span::raw("GitHub 1–2 ‖ новости 3–4 → шаг 5"),
     ]);
-    let mut second = vec![Span::styled(
+    let mut third = vec![Span::styled(
         app.pipeline.message.clone(),
         Style::default().fg(Color::Gray),
     )];
     if let Some(file) = &app.pipeline.last_file {
-        second.push(Span::styled(
+        third.push(Span::styled(
             format!(" · файл: {}", scheduler::result_path(file).display()),
             Style::default().fg(Color::Green),
         ));
     }
-    let third = Line::from(Span::styled(
-        "Пайплайн: news_search → news_summarize → results_save. \
-         Следующий шаг запускается только на непустом результате предыдущего.",
+    let fourth = Line::from(Span::styled(
+        "Каждый шаг — отдельный ход Agent. Ветки GitHub и новостей идут параллельно; \
+         сохранение ждёт обе. Недоступная ветка попадает в отчёт как «Недоступно».",
         Style::default().fg(Color::DarkGray),
     ));
     frame.render_widget(
-        Paragraph::new(vec![first, Line::from(second), third]).block(
+        Paragraph::new(vec![first, second, Line::from(third), fourth]).block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" Пайплайн MCP "),
+                .title(" Пайплайн MCP · оркестрация "),
         ),
         area,
     );
@@ -3498,18 +3558,25 @@ fn draw_pipeline_summary(frame: &mut ratatui::Frame, area: Rect, app: &App) {
 
 fn draw_pipeline_steps(frame: &mut ratatui::Frame, area: Rect, app: &App) {
     let mut lines = vec![Line::from(Span::styled(
-        "   #  шаг                            состояние",
+        "   #  ветка     шаг                             состояние",
         Style::default().fg(Color::DarkGray),
     ))];
     let width = area.width.saturating_sub(2) as usize;
     for (index, step) in app.pipeline.steps.iter().enumerate() {
+        if index == 2 {
+            lines.push(Line::from(Span::styled(
+                "  ─── обе ветки выполняются параллельно ───",
+                Style::default().fg(Color::DarkGray),
+            )));
+        }
         let selected = index == app.pipeline.selected_step;
         let marker = if selected { ">" } else { " " };
         let text = truncate(
             &format!(
-                "{marker}{} {}  {:<28}  {}",
+                "{marker}{} {}  {:<8} {:<30}  {}",
                 step.status.icon(),
                 index + 1,
+                step.kind.branch().label(),
                 step.title(),
                 step.status.label()
             ),
@@ -3533,6 +3600,10 @@ fn draw_pipeline_steps(frame: &mut ratatui::Frame, area: Rect, app: &App) {
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
         "✓ выполнен · … выполняется · ○ будет · ✗ остановлен",
+        Style::default().fg(Color::DarkGray),
+    )));
+    lines.push(Line::from(Span::styled(
+        "GitHub: 1 → 2 · новости: 3 → 4 · затем 5 (после обеих веток)",
         Style::default().fg(Color::DarkGray),
     )));
     let block = Block::default()
@@ -4743,21 +4814,21 @@ mod tests {
         app.begin_pipeline().unwrap();
         app.apply_pipeline_event(PipelineEvent::StepStarted {
             index: 0,
-            detail: "news_search · экономика · последние 24 часа".into(),
+            detail: "search_repositories · GitHub MCP".into(),
         });
         app.apply_pipeline_event(PipelineEvent::StepLog {
             index: 0,
-            line: "ВВП вырос на 3% — Мок".into(),
+            line: "owner1/repo1 · Rust · звёзд 1000".into(),
         });
         app.apply_pipeline_event(PipelineEvent::StepFinished {
             index: 0,
             ok: true,
-            detail: "найдено новостей: 1".into(),
+            detail: "найдено репозиториев: 1".into(),
             error: None,
         });
         app.apply_pipeline_event(PipelineEvent::StepStarted {
             index: 1,
-            detail: "news_summarize · статей: 1".into(),
+            detail: "list_issues · репозиториев: 1 · по 3 issue".into(),
         });
         app.toggle_pipeline_pause().unwrap();
         app.pipeline.selected_step = 0;
@@ -4774,9 +4845,13 @@ mod tests {
             .collect::<Vec<_>>()
             .join("");
         assert!(text.contains("Пайплайн MCP"));
-        assert!(text.contains("Поиск новостей по экономике"));
+        assert!(text.contains("10 случайных репозиториев"));
+        assert!(text.contains("Последние issue каждого репозитория"));
+        assert!(text.contains("Новости по экономике мира"));
         assert!(text.contains("Саммари каждой новости"));
-        assert!(text.contains("Сохранение саммари"));
+        assert!(text.contains("Сохранение общего отчёта"));
+        assert!(text.contains("search_repositories"));
+        assert!(text.contains("list_issues"));
         assert!(text.contains("news_search"));
         assert!(text.contains("news_summarize"));
         assert!(text.contains("results_save"));
@@ -4787,7 +4862,7 @@ mod tests {
         assert!(text.contains("Сброс"));
         assert!(text.contains("пауза"));
         assert!(text.contains("Детали шага 1"));
-        assert!(text.contains("ВВП вырос"));
+        assert!(text.contains("owner1/repo1"));
     }
 
     #[test]
@@ -4840,7 +4915,7 @@ mod tests {
                 error: None,
                 usage: Default::default(),
             },
-            Some("пайплайн · шаг 1: Поиск новостей по экономике".into()),
+            Some("пайплайн · шаг 3: Новости по экономике мира".into()),
         );
         assert!(app.api_labels[0].is_some());
 
@@ -4861,6 +4936,6 @@ mod tests {
         assert!(text.contains("HTTP-запрос"));
         assert!(text.contains("deepseek-chat"));
         assert!(text.contains("news_search"));
-        assert!(text.contains("пайплайн · шаг 1: Поиск новостей по экономике"));
+        assert!(text.contains("пайплайн · шаг 3: Новости по экономике мира"));
     }
 }

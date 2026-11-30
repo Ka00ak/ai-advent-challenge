@@ -58,6 +58,17 @@ impl ServerConfig {
         }
     }
 
+    /// Локальный NewsAPI MCP-сервер.
+    pub fn news() -> Self {
+        Self {
+            label: "news".into(),
+            command: "{exe}".into(),
+            args: vec!["news-mcp".into()],
+            env: BTreeMap::new(),
+            auto_connect: true,
+        }
+    }
+
     pub fn command_line(&self) -> String {
         let mut parts = vec![expand_exe(&self.command)];
         parts.extend(self.args.iter().map(|arg| expand_exe(arg)));
@@ -179,7 +190,7 @@ impl ServerManager {
             Err(error) => (
                 default_configs(),
                 Some(format!(
-                    "не удалось прочитать {}: {error}; используется GitHub MCP и results MCP",
+                    "не удалось прочитать {}: {error}; используется встроенный набор GitHub, news и results",
                     path.display()
                 )),
             ),
@@ -294,6 +305,15 @@ impl ServerManager {
         true
     }
 
+    /// Закрывает все MCP-соединения. Вызывается при выходе из TUI; каждый
+    /// `McpClient` в `Drop` отменяет сервис и завершает дочерний процесс.
+    pub fn disconnect_all(&mut self) {
+        for entry in &mut self.entries {
+            entry.client = None;
+            entry.connecting = false;
+        }
+    }
+
     /// Подключает все серверы с `auto_connect`. Возвращает список ошибок.
     pub fn connect_auto(&mut self) -> Vec<String> {
         let indices: Vec<usize> = self
@@ -378,7 +398,11 @@ struct ServerFile {
 
 /// Серверы по умолчанию, если файла конфигурации ещё нет.
 fn default_configs() -> Vec<ServerConfig> {
-    vec![ServerConfig::github(), ServerConfig::results()]
+    vec![
+        ServerConfig::github(),
+        ServerConfig::news(),
+        ServerConfig::results(),
+    ]
 }
 
 /// `None` — файла нет. `Err` — файл есть, но не читается/не разбирается.
@@ -467,6 +491,11 @@ mod tests {
         assert_eq!(results.label, "results");
         assert_eq!(results.args, vec!["results-mcp"]);
         assert!(results.auto_connect);
+
+        let news = ServerConfig::news();
+        assert_eq!(news.label, "news");
+        assert_eq!(news.args, vec!["news-mcp"]);
+        assert!(news.auto_connect);
     }
 
     #[test]
@@ -491,6 +520,7 @@ mod tests {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("mcp-servers.json");
         let configs = read_configs(&path).unwrap().expect("mcp-servers.json");
         assert!(configs.iter().any(|config| config.label == "github"));
+        assert!(configs.iter().any(|config| config.label == "news"));
         assert!(configs.iter().any(|config| config.label == "results"));
         assert!(
             configs
@@ -530,12 +560,18 @@ mod tests {
         let path = dir.path().join("mcp.json");
         let (mut manager, warning) = ServerManager::load(Some(path.clone()));
         assert!(warning.is_none());
-        assert_eq!(manager.len(), 2);
+        assert_eq!(manager.len(), 3);
         assert!(
             manager
                 .entries()
                 .iter()
                 .any(|entry| entry.config.label == "github")
+        );
+        assert!(
+            manager
+                .entries()
+                .iter()
+                .any(|entry| entry.config.label == "news")
         );
         assert!(
             manager
@@ -551,17 +587,17 @@ mod tests {
             auto_connect: false,
         };
         let index = manager.add(config).unwrap();
-        assert_eq!(index, 2);
-        assert_eq!(manager.entries()[2].status(), "выключен");
+        assert_eq!(index, 3);
+        assert_eq!(manager.entries()[3].status(), "выключен");
         assert!(manager.add(ServerConfig::github()).is_err());
         manager.save().unwrap();
         let (reloaded, warning) = ServerManager::load(Some(path));
         assert!(warning.is_none());
-        assert_eq!(reloaded.len(), 3);
+        assert_eq!(reloaded.len(), 4);
         let mut manager = reloaded;
-        let removed = manager.remove(2).unwrap();
+        let removed = manager.remove(3).unwrap();
         assert_eq!(removed.label, "memory");
-        assert_eq!(manager.len(), 2);
+        assert_eq!(manager.len(), 3);
     }
 
     #[test]

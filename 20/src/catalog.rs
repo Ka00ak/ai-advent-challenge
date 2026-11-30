@@ -1,10 +1,16 @@
-//! Единый каталог инструментов: локальные из Дня 6 + инструменты MCP.
-//! Именно этот каталог отдаёт схемы модели и исполняет её выбор.
+//! Единый каталог инструментов: локальные из Дня 6 + инструменты всех MCP.
+//! Именно этот каталог отдаёт схемы модели и маршрутизирует её выбор в нужное
+//! соединение.
 //!
 //! У каждого инструмента есть режим (`ToolMode`). Режим `Disabled` убирает
 //! схему из запроса к модели, а `Empty`/`Error` искусственно ломают цепочку:
 //! это нужно, чтобы проверить, как ассистент и пайплайн останавливаются на
 //! пустом результате или ошибке инструмента.
+//!
+//! Когда два сервера объявляют одинаковое имя, первый (а также локальный
+//! инструмент) сохраняет короткое имя, а остальные получают квалификатор
+//! `<метка>__<имя>`. Каталог хранит таблицу маршрутов, поэтому вызов уходит
+//! ровно в то соединение, которое объявило этот инструмент.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -61,12 +67,21 @@ impl ToolMode {
     }
 }
 
+/// Маршрут вызова: в какое соединение и под каким именем отправлять.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct McpRoute {
+    client_index: usize,
+    label: String,
+    original: String,
+}
+
 #[derive(Clone)]
 pub struct ToolCatalog {
     local: LocalToolRegistry,
     mcp: Vec<Arc<McpClient>>,
-    /// Все схемы до фильтрации режимами.
+    /// Все схемы до фильтрации режимами. Имена уже разрулены.
     base_schemas: Vec<ToolSchema>,
+    routes: HashMap<String, McpRoute>,
     modes: HashMap<String, ToolMode>,
 }
 
@@ -78,6 +93,7 @@ impl ToolCatalog {
             local,
             mcp: Vec::new(),
             base_schemas,
+            routes: HashMap::new(),
             modes: HashMap::new(),
         }
     }
@@ -86,23 +102,53 @@ impl ToolCatalog {
         Self::with_clients(local, vec![mcp])
     }
 
-    /// Несколько MCP-серверов в одном каталоге. При совпадении имён побеждает
-    /// локальный инструмент, затем сервер, подключённый раньше.
+    /// Несколько MCP-серверов в одном каталоге.
+    ///
+    /// Инструменты всех серверов собираются в один список. При совпадении
+    /// имён локальный инструмент и более ранний сервер сохраняют короткое имя,
+    /// а каждый следующий получает `<метка>__<имя>`. Для каждого имени
+    /// запоминается соединение-владелец, поэтому вызов не зависит от порядка
+    /// перебора клиентов во время исполнения.
     pub fn with_clients(local: LocalToolRegistry, clients: Vec<Arc<McpClient>>) -> Self {
         let mut base_schemas = local.schemas();
-        let mut names: HashSet<String> =
-            base_schemas.iter().map(|tool| tool.name.clone()).collect();
-        for client in &clients {
-            for schema in client.schemas() {
-                if names.insert(schema.name.clone()) {
-                    base_schemas.push(schema);
-                }
+        let mut used: HashSet<String> = base_schemas.iter().map(|tool| tool.name.clone()).collect();
+        let mut routes = HashMap::new();
+
+        for (index, client) in clients.iter().enumerate() {
+            let label = client.label().to_string();
+            for mut schema in client.schemas() {
+                let original = schema.name.clone();
+                let exposed = if used.insert(original.clone()) {
+                    original.clone()
+                } else {
+                    let mut candidate = format!("{label}__{original}");
+                    let mut suffix = 2;
+                    while !used.insert(candidate.clone()) {
+                        candidate = format!("{label}{suffix}__{original}");
+                        suffix += 1;
+                    }
+                    candidate
+                };
+                schema.name = exposed.clone();
+                schema.server = Some(label.clone());
+                schema.description = format!("[MCP {label}] {}", schema.description);
+                routes.insert(
+                    exposed,
+                    McpRoute {
+                        client_index: index,
+                        label: label.clone(),
+                        original,
+                    },
+                );
+                base_schemas.push(schema);
             }
         }
+
         Self {
             local,
             mcp: clients,
             base_schemas,
+            routes,
             modes: HashMap::new(),
         }
     }
@@ -113,6 +159,7 @@ impl ToolCatalog {
             local,
             mcp: Vec::new(),
             base_schemas,
+            routes: HashMap::new(),
             modes: HashMap::new(),
         }
     }
@@ -141,6 +188,10 @@ impl ToolCatalog {
         &self.mcp
     }
 
+    pub fn mcp_servers(&self) -> Vec<&str> {
+        self.mcp.iter().map(|client| client.label()).collect()
+    }
+
     pub fn local_count(&self) -> usize {
         self.base_schemas
             .iter()
@@ -160,6 +211,39 @@ impl ToolCatalog {
             .iter()
             .find(|tool| tool.name == name)
             .map(|tool| tool.source)
+    }
+
+    /// Метка MCP-сервера, который обслуживает имя (с учётом квалификатора).
+    pub fn server_of(&self, name: &str) -> Option<&str> {
+        if let Some(route) = self.routes.get(name) {
+            return Some(&route.label);
+        }
+        self.base_schemas
+            .iter()
+            .find(|tool| tool.name == name)
+            .and_then(|tool| tool.server.as_deref())
+    }
+
+    /// Имя инструмента внутри MCP-сервера (без квалификатора).
+    pub fn original_name<'a>(&'a self, name: &'a str) -> &'a str {
+        self.routes
+            .get(name)
+            .map(|route| route.original.as_str())
+            .unwrap_or(name)
+    }
+
+    /// Имя, под которым инструмент реально доступен модели. Если короткое имя
+    /// занято другим сервером, возвращается квалифицированное имя
+    /// `<сервер>__<имя>` из первого соединения, объявившего инструмент.
+    pub fn exposed_name(&self, preferred: &str) -> Option<String> {
+        if self.contains(preferred) {
+            return Some(preferred.to_string());
+        }
+        self.routes
+            .iter()
+            .filter(|(_, route)| route.original == preferred)
+            .min_by_key(|(_, route)| route.client_index)
+            .map(|(name, _)| name.clone())
     }
 
     /// Инструмент объявлен сервером, независимо от пользовательского режима.
@@ -218,19 +302,46 @@ impl ToolCatalog {
                 Err(error) => json!({"error": error}),
             };
         }
-        if let Some(mcp) = self.mcp.iter().find(|client| client.has_tool(name)) {
-            return match mcp.call_tool(name, arguments) {
+        if let Some(route) = self.routes.get(name) {
+            let Some(client) = self.mcp.get(route.client_index) else {
+                return json!({
+                    "is_error": true,
+                    "error": format!(
+                        "MCP-сервер «{}» больше не подключён; инструмент «{name}» недоступен",
+                        route.label
+                    ),
+                });
+            };
+            return match client.call_tool(&route.original, arguments) {
                 Ok(value) => value,
-                Err(error) => json!({"error": error.to_string()}),
+                Err(error) => json!({
+                    "is_error": true,
+                    "error": format!(
+                        "MCP-сервер «{}» не ответил на вызов «{}»: {error}",
+                        route.label, route.original
+                    ),
+                }),
             };
         }
-        json!({"error": format!("неизвестный инструмент «{name}»")})
+        json!({
+            "is_error": true,
+            "error": format!(
+                "неизвестный инструмент «{name}»: такого инструмента нет ни среди локальных, \
+                 ни среди подключённых MCP-серверов"
+            ),
+        })
     }
+}
+
+/// Имя без квалификатора `server__tool`. Нужно для искусственных режимов
+/// пустого результата, которые заданы по исходным именам инструментов.
+fn base_tool_name(name: &str) -> &str {
+    name.rsplit_once("__").map(|(_, base)| base).unwrap_or(name)
 }
 
 /// Пустой успешный результат для режима `ToolMode::Empty`.
 fn empty_result(name: &str) -> Value {
-    match name {
+    match base_tool_name(name) {
         "news_search" | "news_top_headlines" => json!({
             "status": "ok",
             "test_mode": "empty",
@@ -246,6 +357,15 @@ fn empty_result(name: &str) -> Value {
             "test_mode": "empty",
             "name": "",
             "bytes": 0,
+        }),
+        "search_repositories" => json!({
+            "test_mode": "empty",
+            "total_count": 0,
+            "items": [],
+        }),
+        "list_issues" => json!({
+            "test_mode": "empty",
+            "issues": [],
         }),
         _ => json!({"test_mode": "empty"}),
     }
@@ -286,7 +406,8 @@ mod tests {
     fn unknown_tool_returns_error_json() {
         let catalog = ToolCatalog::local_only();
         let result = catalog.execute("nope", &json!({}));
-        assert!(result["error"].is_string());
+        assert_eq!(result["is_error"], true);
+        assert!(result["error"].as_str().unwrap().contains("неизвестный"));
     }
 
     #[test]
@@ -333,5 +454,21 @@ mod tests {
         }
         assert_eq!(mode, ToolMode::Enabled);
         assert_eq!(ToolMode::Disabled.label(), "выкл");
+    }
+
+    #[test]
+    fn qualified_name_keeps_original_tool_for_empty_mode() {
+        assert_eq!(base_tool_name("news2__news_search"), "news_search");
+        assert_eq!(base_tool_name("results_list"), "results_list");
+    }
+
+    #[test]
+    fn exposed_name_resolves_local_and_unknown_tools() {
+        let catalog = ToolCatalog::local_only();
+        assert_eq!(
+            catalog.exposed_name("calculate"),
+            Some("calculate".to_string())
+        );
+        assert_eq!(catalog.exposed_name("missing"), None);
     }
 }

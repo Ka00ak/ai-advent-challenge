@@ -178,6 +178,7 @@ impl LocalToolRegistry {
                     description: description.to_string(),
                     parameters,
                     source: ToolSource::Local,
+                    server: None,
                 },
                 handler: Arc::new(handler),
             },
