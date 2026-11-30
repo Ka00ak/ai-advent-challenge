@@ -378,9 +378,14 @@ fn call(catalog: &ToolCatalog, tool: &str, args: &Value) -> Result<Value, String
     let value = catalog.execute(tool, args);
     if value.get("is_error") == Some(&Value::Bool(true)) {
         let message = value
-            .get("content")
-            .and_then(|content| content.get("error"))
+            .get("error")
             .and_then(Value::as_str)
+            .or_else(|| {
+                value
+                    .get("content")
+                    .and_then(|content| content.get("error"))
+                    .and_then(Value::as_str)
+            })
             .or_else(|| value.get("text").and_then(Value::as_str))
             .or_else(|| value.get("content").and_then(Value::as_str))
             .unwrap_or("неизвестная ошибка MCP");

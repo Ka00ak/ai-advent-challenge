@@ -1,8 +1,8 @@
 //! Локальный MCP-сервер для NewsAPI (https://newsapi.org).
 //!
 //! Запускается по stdio командой `lab16 news-mcp`. Приложение подключает его
-//! так же, как GitHub MCP, и получает три инструмента:
-//! `news_search`, `news_top_headlines`, `news_sources`.
+//! так же, как GitHub MCP, и получает четыре инструмента:
+//! `news_search`, `news_top_headlines`, `news_sources` и `news_summarize`.
 //!
 //! Ключ читается только из `NEWS_API_KEY` и уходит в NewsAPI заголовком
 //! `X-Api-Key`; в конфигурацию, аргументы и логи он не попадает.
@@ -174,6 +174,51 @@ impl NewsMcpServer {
                 })),
             )
             .with_title("Источники новостей"),
+            Tool::new(
+                "news_summarize",
+                "Сделать краткое саммари одной новости без обращения к сети. \
+                 Принимает заголовок и текст статьи и возвращает 1–5 предложений \
+                 на русском. Используй после news_search для каждой статьи перед \
+                 сохранением результата.",
+                input_schema(json!({
+                    "type": "object",
+                    "properties": {
+                        "title": {
+                            "type": "string",
+                            "description": "Заголовок новости"
+                        },
+                        "description": {
+                            "type": "string",
+                            "description": "Краткое описание или лид новости"
+                        },
+                        "content": {
+                            "type": "string",
+                            "description": "Основной текст новости, если он есть"
+                        },
+                        "url": {
+                            "type": "string",
+                            "description": "Ссылка на источник"
+                        },
+                        "source": {
+                            "type": "string",
+                            "description": "Название источника"
+                        },
+                        "published_at": {
+                            "type": "string",
+                            "description": "Дата публикации в ISO 8601"
+                        },
+                        "max_sentences": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 5,
+                            "default": 3,
+                            "description": "Сколько предложений оставить в саммари"
+                        }
+                    },
+                    "required": ["title"]
+                })),
+            )
+            .with_title("Саммари новости"),
         ]
     }
 
@@ -191,6 +236,10 @@ impl NewsMcpServer {
                 Ok(value) => CallToolResult::structured(value),
                 Err(error) => tool_error(error),
             },
+            "news_summarize" => match self.summarize(args) {
+                Ok(value) => CallToolResult::structured(value),
+                Err(error) => tool_error(error),
+            },
             other => tool_error(format!("неизвестный инструмент «{other}»")),
         }
     }
@@ -199,6 +248,53 @@ impl NewsMcpServer {
         let params = search_params(args)?;
         let value = self.fetch("everything", params).await?;
         Ok(compact_articles(&value))
+    }
+
+    /// Локальное extractive-саммари: без сети и без модели. Берёт описание,
+    /// затем текст статьи, очищает разметку и оставляет несколько первых
+    /// содержательных предложений. Пустой текст — ошибка, чтобы пайплайн
+    /// не сохранял выдуманное саммари.
+    fn summarize(&self, args: &JsonObject) -> Result<Value, String> {
+        let title = required_string(args, "title")?;
+        let max_sentences = optional_u32(args, "max_sentences")?.unwrap_or(3);
+        if !(1..=5).contains(&max_sentences) {
+            return Err("max_sentences должен быть в диапазоне 1..5".into());
+        }
+        let description = optional_string(args, "description");
+        let content = optional_string(args, "content");
+        let source_text = match (description, content) {
+            (Some(description), Some(content)) => {
+                if content
+                    .to_ascii_lowercase()
+                    .contains(&description.to_ascii_lowercase())
+                {
+                    content
+                } else {
+                    format!("{description} {content}")
+                }
+            }
+            (Some(description), None) => description,
+            (None, Some(content)) => content,
+            (None, None) => {
+                return Err(
+                    "недостаточно текста для саммари: передайте description или content".into(),
+                );
+            }
+        };
+        let summary = summarize_text(&source_text, max_sentences as usize);
+        if summary.is_empty() {
+            return Err("не удалось построить саммари: текст статьи пустой".into());
+        }
+        let sentences = summary.matches(['.', '!', '?', '。']).count().max(1);
+        Ok(json!({
+            "title": title,
+            "summary": summary,
+            "sentences": sentences,
+            "characters": summary.chars().count(),
+            "source": args.get("source").cloned().unwrap_or(Value::Null),
+            "url": args.get("url").cloned().unwrap_or(Value::Null),
+            "published_at": args.get("published_at").cloned().unwrap_or(Value::Null),
+        }))
     }
 
     async fn top_headlines(&self, args: &JsonObject) -> Result<Value, String> {
@@ -265,7 +361,8 @@ impl ServerHandler for NewsMcpServer {
             .with_instructions(
                 "Локальный MCP-сервер NewsAPI. Инструменты: news_search \
                  (/v2/everything), news_top_headlines (/v2/top-headlines), \
-                 news_sources (/v2/sources). Ключ берётся из NEWS_API_KEY.",
+                 news_sources (/v2/sources), news_summarize (локальное саммари \
+                 одной статьи). Ключ берётся из NEWS_API_KEY.",
             )
     }
 
@@ -472,6 +569,63 @@ fn compact_sources(value: &Value) -> Value {
     })
 }
 
+/// Очищает текст новости от HTML/NewsAPI-маркеров, режет на предложения
+/// и склеивает первые `max_sentences`, ограничивая длину 900 символами.
+fn summarize_text(text: &str, max_sentences: usize) -> String {
+    let cleaned = clean_news_text(text);
+    let mut sentences: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for ch in cleaned.chars() {
+        current.push(ch);
+        if matches!(ch, '.' | '!' | '?' | '。') {
+            let sentence = current.trim().to_string();
+            if sentence.chars().filter(|ch| ch.is_alphanumeric()).count() >= 6 {
+                sentences.push(sentence);
+            }
+            current.clear();
+            if sentences.len() >= max_sentences {
+                break;
+            }
+        }
+    }
+    let tail = current.trim();
+    if sentences.len() < max_sentences
+        && tail.chars().filter(|ch| ch.is_alphanumeric()).count() >= 6
+    {
+        sentences.push(if tail.ends_with(['.', '!', '?']) {
+            tail.to_string()
+        } else {
+            format!("{tail}.")
+        });
+    }
+    let mut summary = sentences.join(" ");
+    if summary.chars().count() > 900 {
+        summary = truncate(&summary, 900);
+    }
+    summary
+}
+
+fn clean_news_text(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut in_tag = false;
+    for ch in text.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if in_tag => {}
+            _ => result.push(ch),
+        }
+    }
+    let cut = result
+        .find("[+")
+        .or_else(|| result.find("[…"))
+        .unwrap_or(result.len());
+    result[..cut]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn truncate(text: &str, limit: usize) -> String {
     let mut result: String = text.chars().take(limit).collect();
     if text.chars().count() > limit {
@@ -489,15 +643,71 @@ mod tests {
     }
 
     #[test]
-    fn exposes_three_news_tools() {
+    fn exposes_four_news_tools() {
         let names: Vec<String> = NewsMcpServer::tool_specs()
             .into_iter()
             .map(|tool| tool.name.to_string())
             .collect();
         assert_eq!(
             names,
-            vec!["news_search", "news_top_headlines", "news_sources"]
+            vec![
+                "news_search",
+                "news_top_headlines",
+                "news_sources",
+                "news_summarize"
+            ]
         );
+    }
+
+    #[test]
+    fn summarize_returns_short_text_without_network() {
+        let server = NewsMcpServer::new(None, NEWS_BASE_URL);
+        let result = server
+            .summarize(&args(json!({
+                "title": "Экономика растёт",
+                "description": "ВВП вырос на 3% за квартал. Инфляция замедлилась до 4%.",
+                "content": "Подробности: <b>рынок</b> отреагировал ростом. [+1234 chars]",
+                "max_sentences": 2
+            })))
+            .unwrap();
+        let summary = result["summary"].as_str().unwrap();
+        assert!(summary.contains("ВВП вырос"));
+        assert!(summary.contains("Инфляция замедлилась"));
+        assert!(!summary.contains("<b>"));
+        assert!(!summary.contains("[+1234"));
+        assert_eq!(result["title"], "Экономика растёт");
+        assert!(result["characters"].as_u64().unwrap() > 20);
+    }
+
+    #[test]
+    fn summarize_rejects_empty_article_text() {
+        let server = NewsMcpServer::new(None, NEWS_BASE_URL);
+        let error = server
+            .summarize(&args(json!({"title": "Только заголовок"})))
+            .unwrap_err();
+        assert!(error.contains("description или content"));
+        assert!(
+            server
+                .summarize(&args(
+                    json!({"title": "x", "content": "  ", "description": ""})
+                ))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn summarize_respects_sentence_limit() {
+        let server = NewsMcpServer::new(None, NEWS_BASE_URL);
+        let result = server
+            .summarize(&args(json!({
+                "title": "Новость",
+                "description": "Первое предложение про экономику. Второе предложение про рынок. Третье предложение про инфляцию.",
+                "max_sentences": 1
+            })))
+            .unwrap();
+        let summary = result["summary"].as_str().unwrap();
+        assert!(summary.contains("Первое"));
+        assert!(!summary.contains("Второе"));
     }
 
     #[test]

@@ -6,7 +6,8 @@
 
 - локальный stdio-сервер внутри проекта;
 - доступ к [NewsAPI](https://newsapi.org) по ключу `NEWS_API_KEY`;
-- инструменты для поиска новостей, главных новостей и источников;
+- инструменты для поиска новостей, главных новостей, источников и саммари
+  одной статьи;
 - одновременная работа GitHub MCP и News MCP в одном запросе к модели.
 
 ## 2. Почему сервер запускается как `lab16 news-mcp`
@@ -45,6 +46,13 @@ cargo run -- news-mcp        # stdio MCP-сервер, вручную обычн
 | `news_search` | `/v2/everything` | `query` (обязателен), `language`, `sort_by`, `from`, `to`, `page_size`, `page` |
 | `news_top_headlines` | `/v2/top-headlines` | `country`, `category`, `query`, `page_size`, `page` |
 | `news_sources` | `/v2/sources` | `category`, `language`, `country` |
+| `news_summarize` | без сети | `title` (обязателен), `description`, `content`, `url`, `source`, `published_at`, `max_sentences` |
+
+`news_summarize` — extractive-саммари одной новости. Он не вызывает модель и
+не ходит в NewsAPI: очищает HTML и маркер `[+… chars]`, делит текст на
+предложения и оставляет 1–5 (по умолчанию 3). Если ни `description`, ни
+`content` не переданы или текст пустой, инструмент возвращает ошибку — это
+важно для пайплайна Дня 19, который не должен сохранять выдуманные саммари.
 
 Ограничения, проверяемые сервером:
 
@@ -75,8 +83,9 @@ cargo run -- news-mcp        # stdio MCP-сервер, вручную обычн
 lab16 news-mcp (NewsMcpServer)
   ServerHandler:
     get_info      → serverInfo {name: "news-mcp", version}
-    list_tools    → news_search, news_top_headlines, news_sources
+    list_tools    → news_search, news_top_headlines, news_sources, news_summarize
     call_tool     → run_tool → fetch → reqwest::Client → NewsAPI
+                              → summarize (локально, без сети)
 ```
 
 Клиентская сторона не менялась: `ServerManager` запускает оба процесса,
@@ -94,14 +103,18 @@ cargo test
 
 Тесты News MCP без внешней сети:
 
-- список и схемы трёх инструментов;
+- список и схемы четырёх инструментов;
 - обязательный `query`, проверка `sort_by`, `page_size`, `page`;
 - `top-headlines` требует фильтр;
 - компактные ответы статей и источников;
+- extractive-саммари: предложения, HTML, лимит, пустой текст;
 - ошибка без `NEWS_API_KEY`;
 - локальный HTTP-mock: проверка `X-Api-Key` и разбора ответа;
 - интеграционный тест `tests/news_mcp.rs`: реальный процесс
-  `lab16 news-mcp`, `initialize` и `tools/list` через `McpClient`.
+  `lab16 news-mcp`, `initialize`, `tools/list` и `news_summarize` по stdio;
+- интеграционный тест `tests/pipeline_mcp.rs`: реальные процессы
+  `lab16 news-mcp` и `lab16 results-mcp`, `initialize`, `tools/list`,
+  `tools/call` и весь пайплайн через `McpClient`.
 
 Живой тест (нужны ключ и сеть):
 
@@ -129,3 +142,4 @@ cargo run -- news-mcp
 | 4 | Работа рядом с GitHub MCP | `ServerManager` подключает два клиента, `ToolCatalog` объединяет схемы | конфиг `mcp-servers.json`; тест `{exe}` |
 | 5 | Параллельная доступность в одном запросе | обе записи `auto_connect: true`, общий `ToolCatalog` | смешанный запрос GitHub + News + `calculate` |
 | 6 | Ошибки не ломают диалог | `CallToolResult::structured_error`, `is_error` | тесты News MCP; tool-loop агента |
+| 7 | Саммари одной новости | `news_summarize` → `summarize_text`, без сети | `summarize_returns_short_text_without_network`, `summarize_rejects_empty_article_text`, `tests/news_mcp.rs`, `tests/pipeline_mcp.rs` |

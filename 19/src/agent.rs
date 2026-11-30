@@ -181,7 +181,7 @@ pub fn system_prompt() -> String {
         "Ты — ассистент с инструментами. Сегодня {}. \
          В запросе доступны локальные инструменты Дня 6 (calculate, get_current_time, \
          convert_currency) и инструменты подключённых MCP-серверов: GitHub и NewsAPI \
-         (news_search, news_top_headlines, news_sources).\n\
+         (news_search, news_top_headlines, news_sources, news_summarize).\n\
          Правила:\n\
          1. Данные GitHub (репозитории, файлы, issue, коммиты и т.п.) получай только \
          через GitHub MCP-инструменты; новости, статьи и источники — только через \
@@ -195,7 +195,12 @@ pub fn system_prompt() -> String {
          5. После получения результатов дай короткий ответ по-русски; не пересказывай \
          весь JSON, если пользователь не просил. Указывай ссылки на источники.\n\
          6. Файлы в scheduler-results читай и сохраняй только через MCP-инструменты \
-         results_read, results_save и results_list; не выдумывай их содержимое.",
+         results_read, results_save и results_list; не выдумывай их содержимое.\n\
+         7. Цепочка «поиск → саммари → сохранение»: если news_search вернул пустой \
+         список, не вызывай news_summarize и results_save; если news_summarize вернул \
+         ошибку или пустое саммари, не сохраняй результат. Сообщи, на каком шаге \
+         цепочка остановилась и почему.\n\
+         8. Отключённый пользователем инструмент не вызывай: сообщи, что он отключён.",
         Utc::now().format("%Y-%m-%d")
     )
 }

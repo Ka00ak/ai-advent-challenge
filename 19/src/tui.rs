@@ -1,9 +1,10 @@
-//! TUI на ratatui: четыре вкладки — «1 Чат», «2 API», «3 MCP» и
-//! «4 Планировщик». В API-вкладке видно точное тело запроса к модели,
-//! включая схемы локальных инструментов и MCP-серверов. В MCP-вкладке
-//! серверы можно просматривать, подключать, добавлять и удалять.
-//! Планировщик запускает несколько фоновых задач по таймерам и сохраняет
-//! каждый ответ в отдельный файл.
+//! TUI на ratatui: пять вкладок — «1 Чат», «2 API», «3 MCP»,
+//! «4 Планировщик» и «5 Пайплайн». В API-вкладке видно точное тело запроса
+//! к модели, включая схемы локальных инструментов и MCP-серверов. В MCP-вкладке
+//! серверы можно просматривать, подключать, добавлять и удалять. Планировщик
+//! запускает несколько фоновых задач по таймерам и сохраняет каждый ответ в
+//! отдельный файл. Пайплайн выполняет цепочку news_search → news_summarize →
+//! results_save, показывает шаги и позволяет ломать цепочку режимами инструментов.
 
 use std::collections::HashMap;
 use std::io::stdout;
@@ -27,12 +28,17 @@ use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::agent::{Agent, AgentEvent, TurnResult};
-use crate::catalog::ToolCatalog;
+use crate::catalog::{ToolCatalog, ToolMode};
 use crate::domain::{ChatMessage, Exchange, Role};
 use crate::llm::ReqwestClient;
 use crate::mcp::McpClient;
+use crate::pipeline::{
+    self, PipelineControl, PipelineEvent, PipelineState, PipelineStatus, StepKind, ToolInvoker,
+};
 use crate::results_mcp;
 use crate::scheduler::{self, SavedRun, SchedulerState};
 use crate::servers::{ServerConfig, ServerManager};
@@ -44,10 +50,11 @@ pub enum Tab {
     Api,
     Mcp,
     Scheduler,
+    Pipeline,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Chat, Tab::Api, Tab::Mcp, Tab::Scheduler];
+    pub const ALL: [Tab; 5] = [Tab::Chat, Tab::Api, Tab::Mcp, Tab::Scheduler, Tab::Pipeline];
 
     pub fn number(self) -> usize {
         match self {
@@ -55,6 +62,7 @@ impl Tab {
             Tab::Api => 2,
             Tab::Mcp => 3,
             Tab::Scheduler => 4,
+            Tab::Pipeline => 5,
         }
     }
 
@@ -64,6 +72,7 @@ impl Tab {
             Tab::Api => "API",
             Tab::Mcp => "MCP",
             Tab::Scheduler => "Планировщик",
+            Tab::Pipeline => "Пайплайн",
         }
     }
 }
@@ -193,6 +202,40 @@ impl SchedulerFocus {
     }
 }
 
+/// Фокус на вкладке пайплайна: шаги, инструменты или кнопки управления.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PipelineFocus {
+    Steps,
+    Tools,
+    Controls,
+}
+
+impl PipelineFocus {
+    pub fn next(self) -> Self {
+        match self {
+            PipelineFocus::Steps => PipelineFocus::Tools,
+            PipelineFocus::Tools => PipelineFocus::Controls,
+            PipelineFocus::Controls => PipelineFocus::Steps,
+        }
+    }
+
+    pub fn previous(self) -> Self {
+        match self {
+            PipelineFocus::Steps => PipelineFocus::Controls,
+            PipelineFocus::Tools => PipelineFocus::Steps,
+            PipelineFocus::Controls => PipelineFocus::Tools,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            PipelineFocus::Steps => "шаги",
+            PipelineFocus::Tools => "инструменты",
+            PipelineFocus::Controls => "кнопки",
+        }
+    }
+}
+
 /// Мини-форма добавления MCP-сервера. Аргументы вводятся одной строкой
 /// и разбиваются по пробелам.
 #[derive(Debug, Clone)]
@@ -265,6 +308,14 @@ enum AppEvent {
         file_name: String,
         result: Result<String, String>,
     },
+    Pipeline {
+        generation: u64,
+        event: PipelineEvent,
+    },
+    PipelineApi {
+        generation: u64,
+        exchange: Exchange,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -277,6 +328,9 @@ enum Action {
     SchedulerToggle,
     SchedulerRunNow,
     SchedulerReadLast,
+    PipelineRun,
+    PipelinePause,
+    PipelineReset,
 }
 
 pub struct App {
@@ -314,12 +368,26 @@ pub struct App {
     pub scheduler_interval_area: Rect,
     pub scheduler_delete_confirm: bool,
     scheduler_stops: HashMap<u64, Arc<AtomicBool>>,
+    pub pipeline: PipelineState,
+    pub pipeline_focus: PipelineFocus,
+    pub pipeline_tool_selection: usize,
+    pub pipeline_button: usize,
+    pub pipeline_scroll: u16,
+    pub pipeline_tool_modes: HashMap<String, ToolMode>,
+    pub pipeline_button_areas: [Rect; 3],
+    pipeline_control: Option<PipelineControl>,
     pub should_quit: bool,
 }
 
 impl App {
     pub fn new(settings: Settings, servers: ServerManager) -> Self {
-        let catalog = servers.catalog();
+        let mut catalog = servers.catalog();
+        let mut pipeline_tool_modes = HashMap::new();
+        for step in StepKind::ALL {
+            let name = step.tool().to_string();
+            pipeline_tool_modes.insert(name.clone(), ToolMode::Enabled);
+            catalog.set_mode(name, ToolMode::Enabled);
+        }
         Self {
             settings,
             catalog,
@@ -355,6 +423,14 @@ impl App {
             scheduler_interval_area: Rect::default(),
             scheduler_delete_confirm: false,
             scheduler_stops: HashMap::new(),
+            pipeline: PipelineState::default(),
+            pipeline_focus: PipelineFocus::Steps,
+            pipeline_tool_selection: 0,
+            pipeline_button: 0,
+            pipeline_scroll: 0,
+            pipeline_tool_modes,
+            pipeline_button_areas: [Rect::default(); 3],
+            pipeline_control: None,
             should_quit: false,
         }
     }
@@ -362,6 +438,41 @@ impl App {
     /// Пересобирает каталог после подключения/отключения сервера.
     pub fn rebuild_catalog(&mut self) {
         self.catalog = self.servers.catalog();
+        for (name, mode) in &self.pipeline_tool_modes {
+            self.catalog.set_mode(name.clone(), *mode);
+        }
+    }
+
+    pub fn pipeline_tool_name(&self, index: usize) -> Option<&'static str> {
+        StepKind::ALL.get(index).map(|step| step.tool())
+    }
+
+    /// Переключает режим выбранного MCP-инструмента: вкл → выкл → пусто → ошибка.
+    pub fn cycle_pipeline_tool(&mut self) -> Option<ToolMode> {
+        let name = self.pipeline_tool_name(self.pipeline_tool_selection)?;
+        let mode = self
+            .pipeline_tool_modes
+            .get(name)
+            .copied()
+            .unwrap_or_default()
+            .next();
+        self.pipeline_tool_modes.insert(name.to_string(), mode);
+        self.catalog.set_mode(name, mode);
+        self.status = format!("инструмент {name}: {}", mode.label());
+        Some(mode)
+    }
+
+    pub fn pipeline_tool_mode(&self, index: usize) -> ToolMode {
+        self.pipeline_tool_name(index)
+            .and_then(|name| self.pipeline_tool_modes.get(name).copied())
+            .unwrap_or_default()
+    }
+
+    pub fn pipeline_tool_modes_list(&self) -> Vec<(&'static str, ToolMode)> {
+        StepKind::ALL
+            .iter()
+            .map(|step| (step.tool(), self.pipeline_tool_mode(step.index())))
+            .collect()
     }
 
     fn clamp_mcp_selection(&mut self) {
@@ -571,6 +682,84 @@ impl App {
         self.status = "результаты выбранной задачи очищены".into();
     }
 
+    /// Готовит пайплайн к запуску и возвращает управление фоновым потоком.
+    pub fn begin_pipeline(&mut self) -> Result<PipelineControl, String> {
+        if self.pipeline.is_active() {
+            return Err("пайплайн уже выполняется: сначала поставьте паузу или сбросьте".into());
+        }
+        self.pipeline.begin(Local::now());
+        let control = PipelineControl::new();
+        self.pipeline_control = Some(control.clone());
+        self.pipeline_focus = PipelineFocus::Steps;
+        self.pipeline_scroll = 0;
+        self.status = format!(
+            "пайплайн: запуск #{} · {}",
+            self.pipeline.run_number, self.pipeline.message
+        );
+        Ok(control)
+    }
+
+    /// Пауза или продолжение. Пауза вступает в силу перед следующим
+    /// MCP-вызовом: уже начатый вызов завершится.
+    pub fn toggle_pipeline_pause(&mut self) -> Result<bool, String> {
+        let Some(control) = self.pipeline_control.clone() else {
+            return Err("пайплайн не выполняется".into());
+        };
+        match self.pipeline.status {
+            PipelineStatus::Running => {
+                control.pause();
+                self.pipeline.set_paused(true);
+                self.status = "пайплайн: пауза".into();
+                Ok(true)
+            }
+            PipelineStatus::Paused => {
+                control.resume();
+                self.pipeline.set_paused(false);
+                self.status = "пайплайн: продолжение".into();
+                Ok(false)
+            }
+            _ => Err("пайплайн не выполняется".into()),
+        }
+    }
+
+    /// Отменяет текущий запуск и очищает состояние шагов.
+    pub fn reset_pipeline(&mut self) {
+        if let Some(control) = self.pipeline_control.take() {
+            control.cancel();
+        }
+        self.pipeline.reset();
+        self.pipeline_scroll = 0;
+        self.pipeline_button = 0;
+        self.status = "пайплайн сброшен".into();
+    }
+
+    pub fn finish_pipeline(&mut self, outcome: pipeline::PipelineOutcome) {
+        self.pipeline_control = None;
+        if outcome.cancelled {
+            self.status = "пайплайн отменён".into();
+            self.banner = Some((outcome.message.clone(), false));
+        } else if outcome.ok {
+            self.status = format!(
+                "пайплайн завершён · саммари: {}/{}",
+                outcome.summarized, outcome.articles
+            );
+            self.banner = Some((outcome.message.clone(), false));
+        } else {
+            self.status = "пайплайн остановлен".into();
+            self.banner = Some((outcome.message.clone(), true));
+        }
+    }
+
+    pub fn apply_pipeline_event(&mut self, event: PipelineEvent) {
+        if let PipelineEvent::Finished(outcome) = &event {
+            let outcome = outcome.clone();
+            self.pipeline.apply(event, Local::now());
+            self.finish_pipeline(outcome);
+            return;
+        }
+        self.pipeline.apply(event, Local::now());
+    }
+
     pub fn selected_exchange(&self) -> Option<&Exchange> {
         self.exchanges.get(self.api_selection)
     }
@@ -597,6 +786,10 @@ impl App {
                 self.status = "MCP-вкладка".into();
             }
             Tab::Scheduler => self.scheduler_clear_journal(),
+            Tab::Pipeline => {
+                self.pipeline.clear_log();
+                self.pipeline_scroll = 0;
+            }
         }
     }
 }
@@ -782,6 +975,19 @@ fn event_loop(
                         }
                     }
                 }
+                AppEvent::Pipeline { generation, event } => {
+                    if generation == app.pipeline.generation {
+                        app.apply_pipeline_event(event);
+                    }
+                }
+                AppEvent::PipelineApi {
+                    generation,
+                    exchange,
+                } => {
+                    if generation == app.pipeline.generation {
+                        app.push_exchange(exchange);
+                    }
+                }
                 AppEvent::Finished(Ok(result)) => app.finish_chat(result),
                 AppEvent::Finished(Err(error)) => app.fail_chat(error),
             }
@@ -789,6 +995,9 @@ fn event_loop(
 
         if app.should_quit {
             app.stop_all_schedulers();
+            if let Some(control) = app.pipeline_control.take() {
+                control.cancel();
+            }
             return Ok(());
         }
     }
@@ -848,7 +1057,191 @@ fn apply_action(app: &mut App, action: Action, tx: &Sender<AppEvent>, api_key: O
         Action::SchedulerToggle => toggle_scheduler(app, tx, api_key),
         Action::SchedulerRunNow => run_scheduler_now(app, tx, api_key),
         Action::SchedulerReadLast => read_scheduler_last(app, tx),
+        Action::PipelineRun => start_pipeline(app, tx),
+        Action::PipelinePause => {
+            if let Err(error) = app.toggle_pipeline_pause() {
+                app.banner = Some((error, true));
+            }
+        }
+        Action::PipelineReset => app.reset_pipeline(),
         Action::None => {}
+    }
+}
+
+/// Запускает пайплайн в фоновом потоке. Все шаги идут через MCP-каталог,
+/// поэтому TUI остаётся отзывчивым, а пауза проверяется между вызовами.
+/// Каждый MCP-вызов дополнительно попадает в журнал вкладки `2 API`.
+fn start_pipeline(app: &mut App, tx: &Sender<AppEvent>) {
+    let control = match app.begin_pipeline() {
+        Ok(control) => control,
+        Err(error) => {
+            app.banner = Some((error, true));
+            return;
+        }
+    };
+    let generation = app.pipeline.generation;
+    let run_number = app.pipeline.run_number;
+    app.push_exchange(pipeline_start_exchange(run_number, Local::now()));
+    let catalog = app.catalog.clone();
+    let tx = tx.clone();
+    std::thread::spawn(move || {
+        let now = Local::now();
+        let logger = PipelineToolLogger {
+            catalog,
+            tx: tx.clone(),
+            generation,
+            run_number,
+        };
+        let mut notify = |event: PipelineEvent| {
+            let _ = tx.send(AppEvent::Pipeline { generation, event });
+        };
+        let outcome = pipeline::run_pipeline(&logger, &control, now, &mut notify);
+        let finish = pipeline_finish_exchange(run_number, &outcome);
+        let _ = tx.send(AppEvent::PipelineApi {
+            generation,
+            exchange: finish,
+        });
+    });
+}
+
+/// Обёртка над каталогом: выполняет MCP-вызов и отправляет в API-журнал
+/// пару «аргументы → результат». Модель при этом не вызывается.
+struct PipelineToolLogger {
+    catalog: ToolCatalog,
+    tx: Sender<AppEvent>,
+    generation: u64,
+    run_number: usize,
+}
+
+impl ToolInvoker for PipelineToolLogger {
+    fn has_tool(&self, name: &str) -> bool {
+        self.catalog.contains(name)
+    }
+
+    fn invoke(&self, name: &str, arguments: &Value) -> Result<Value, String> {
+        let started = Local::now();
+        let result = self.catalog.invoke(name, arguments);
+        let duration_ms = Local::now()
+            .signed_duration_since(started)
+            .num_milliseconds()
+            .max(0) as u128;
+        let exchange = pipeline_call_exchange(
+            self.run_number,
+            name,
+            arguments,
+            &result,
+            started.format("%H:%M:%S").to_string(),
+            duration_ms,
+        );
+        let _ = self.tx.send(AppEvent::PipelineApi {
+            generation: self.generation,
+            exchange,
+        });
+        result
+    }
+}
+
+fn pipeline_start_exchange(run_number: usize, now: chrono::DateTime<Local>) -> Exchange {
+    let steps: Vec<Value> = StepKind::ALL
+        .iter()
+        .map(|step| {
+            json!({
+                "number": step.index() + 1,
+                "title": step.title(),
+                "tool": step.tool(),
+            })
+        })
+        .collect();
+    Exchange {
+        id: Uuid::new_v4().to_string(),
+        iteration: 0,
+        started_at: now.format("%H:%M:%S").to_string(),
+        duration_ms: 0,
+        request: json!({
+            "pipeline": {
+                "run": run_number,
+                "event": "start",
+                "steps": steps,
+                "orchestrator": "pipeline::run_pipeline",
+            },
+            "task": "Найти новости по экономике за последние сутки, сделать саммари каждой и сохранить все саммари в один файл",
+            "note": "Детерминированный пайплайн MCP: HTTP-запроса к модели нет, ниже будут вызовы MCP-инструментов",
+        }),
+        response: Some(json!({
+            "status": "started",
+            "run": run_number,
+            "steps": 3,
+        })),
+        error: None,
+        usage: Default::default(),
+    }
+}
+
+fn pipeline_call_exchange(
+    run_number: usize,
+    tool: &str,
+    arguments: &Value,
+    result: &Result<Value, String>,
+    started_at: String,
+    duration_ms: u128,
+) -> Exchange {
+    let step = pipeline::step_for_tool(tool);
+    let step_number = step.map(|index| index + 1).unwrap_or(0);
+    let step_title = step
+        .map(|index| StepKind::ALL[index].title())
+        .unwrap_or("MCP-вызов");
+    let response = match result {
+        Ok(value) => json!({"tool": tool, "result": value}),
+        Err(error) => json!({"tool": tool, "error": error}),
+    };
+    Exchange {
+        id: Uuid::new_v4().to_string(),
+        iteration: step_number.max(1),
+        started_at,
+        duration_ms,
+        request: json!({
+            "pipeline": {
+                "run": run_number,
+                "event": "tool",
+                "step": step_number,
+                "step_title": step_title,
+                "tool": tool,
+            },
+            "tool": tool,
+            "arguments": arguments,
+        }),
+        response: Some(response),
+        error: result.as_ref().err().cloned(),
+        usage: Default::default(),
+    }
+}
+
+fn pipeline_finish_exchange(run_number: usize, outcome: &pipeline::PipelineOutcome) -> Exchange {
+    Exchange {
+        id: Uuid::new_v4().to_string(),
+        iteration: 0,
+        started_at: Local::now().format("%H:%M:%S").to_string(),
+        duration_ms: 0,
+        request: json!({
+            "pipeline": {
+                "run": run_number,
+                "event": "finish",
+            },
+        }),
+        response: Some(json!({
+            "ok": outcome.ok,
+            "cancelled": outcome.cancelled,
+            "message": outcome.message,
+            "file": outcome.file,
+            "articles": outcome.articles,
+            "summarized": outcome.summarized,
+        })),
+        error: if !outcome.ok && !outcome.cancelled {
+            Some(outcome.message.clone())
+        } else {
+            None
+        },
+        usage: Default::default(),
     }
 }
 
@@ -1331,6 +1724,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         KeyCode::Char('2') => app.tab = Tab::Api,
         KeyCode::Char('3') => app.tab = Tab::Mcp,
         KeyCode::Char('4') => app.tab = Tab::Scheduler,
+        KeyCode::Char('5') => app.tab = Tab::Pipeline,
         _ => match app.tab {
             Tab::Chat => match key.code {
                 KeyCode::Tab => app.tab = Tab::Api,
@@ -1401,6 +1795,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             },
             Tab::Mcp => return handle_mcp_key(app, key),
             Tab::Scheduler => return handle_scheduler_key(app, key),
+            Tab::Pipeline => return handle_pipeline_key(app, key),
         },
     }
     Action::None
@@ -1591,6 +1986,87 @@ fn handle_scheduler_edit_key(app: &mut App, key: KeyEvent) -> Action {
     Action::None
 }
 
+/// Управление вкладкой пайплайна: выбор шага/инструмента, режимы
+/// инструментов и кнопки запуска, паузы и сброса.
+fn handle_pipeline_key(app: &mut App, key: KeyEvent) -> Action {
+    match key.code {
+        KeyCode::Tab => {
+            app.pipeline_focus = app.pipeline_focus.next();
+            app.status = format!("пайплайн · фокус: {}", app.pipeline_focus.title());
+        }
+        KeyCode::BackTab => {
+            app.pipeline_focus = app.pipeline_focus.previous();
+            app.status = format!("пайплайн · фокус: {}", app.pipeline_focus.title());
+        }
+        KeyCode::Up => match app.pipeline_focus {
+            PipelineFocus::Steps => {
+                app.pipeline.select_previous();
+            }
+            PipelineFocus::Tools => {
+                app.pipeline_tool_selection = app.pipeline_tool_selection.saturating_sub(1);
+            }
+            PipelineFocus::Controls => {
+                app.pipeline_button = app.pipeline_button.saturating_sub(1);
+            }
+        },
+        KeyCode::Down => match app.pipeline_focus {
+            PipelineFocus::Steps => {
+                app.pipeline.select_next();
+            }
+            PipelineFocus::Tools => {
+                if app.pipeline_tool_selection + 1 < StepKind::ALL.len() {
+                    app.pipeline_tool_selection += 1;
+                }
+            }
+            PipelineFocus::Controls => {
+                app.pipeline_button = (app.pipeline_button + 1).min(2);
+            }
+        },
+        KeyCode::Left if app.pipeline_focus == PipelineFocus::Controls => {
+            app.pipeline_button = app.pipeline_button.saturating_sub(1);
+        }
+        KeyCode::Right if app.pipeline_focus == PipelineFocus::Controls => {
+            app.pipeline_button = (app.pipeline_button + 1).min(2);
+        }
+        KeyCode::Enter => match app.pipeline_focus {
+            PipelineFocus::Steps => {
+                if let Some(step) = app.pipeline.selected() {
+                    app.status = format!(
+                        "шаг {}: {} · {}",
+                        step.kind.index() + 1,
+                        step.title(),
+                        step.status.label()
+                    );
+                }
+            }
+            PipelineFocus::Tools => {
+                app.cycle_pipeline_tool();
+            }
+            PipelineFocus::Controls => {
+                return match app.pipeline_button {
+                    0 => Action::PipelineRun,
+                    1 => Action::PipelinePause,
+                    _ => Action::PipelineReset,
+                };
+            }
+        },
+        KeyCode::Char('r') => return Action::PipelineRun,
+        KeyCode::Char('p') | KeyCode::Char(' ') => return Action::PipelinePause,
+        KeyCode::Char('x') => return Action::PipelineReset,
+        KeyCode::Char('c') => app.clear(),
+        KeyCode::PageUp => app.pipeline_scroll = app.pipeline_scroll.saturating_sub(10),
+        KeyCode::PageDown => app.pipeline_scroll = app.pipeline_scroll.saturating_add(10),
+        KeyCode::Home => app.pipeline_scroll = 0,
+        KeyCode::End => app.pipeline_scroll = u16::MAX,
+        KeyCode::Esc => {
+            app.pipeline_focus = PipelineFocus::Steps;
+            app.status = "пайплайн · фокус: шаги".into();
+        }
+        _ => {}
+    }
+    Action::None
+}
+
 /// Мышь: кнопка планировщика реагирует на клик, колесо прокручивает
 /// активную область текущей вкладки.
 fn handle_mouse(app: &mut App, mouse: MouseEvent) -> Action {
@@ -1626,6 +2102,20 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) -> Action {
                 return Action::None;
             }
         }
+        if app.tab == Tab::Pipeline {
+            let position = Position::new(mouse.column, mouse.row);
+            for (index, area) in app.pipeline_button_areas.iter().enumerate() {
+                if area.contains(position) {
+                    app.pipeline_focus = PipelineFocus::Controls;
+                    app.pipeline_button = index;
+                    return match index {
+                        0 => Action::PipelineRun,
+                        1 => Action::PipelinePause,
+                        _ => Action::PipelineReset,
+                    };
+                }
+            }
+        }
         return Action::None;
     }
     let (up, lines) = match mouse.kind {
@@ -1658,6 +2148,13 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) -> Action {
                 app.scheduler_scroll.saturating_sub(lines)
             } else {
                 app.scheduler_scroll.saturating_add(lines)
+            };
+        }
+        Tab::Pipeline => {
+            app.pipeline_scroll = if up {
+                app.pipeline_scroll.saturating_sub(lines)
+            } else {
+                app.pipeline_scroll.saturating_add(lines)
             };
         }
     }
@@ -1839,6 +2336,7 @@ fn draw(frame: &mut ratatui::Frame, app: &mut App) {
         Tab::Api => draw_api(frame, chunks[2], app),
         Tab::Mcp => draw_mcp(frame, chunks[2], app),
         Tab::Scheduler => draw_scheduler(frame, chunks[2], app),
+        Tab::Pipeline => draw_pipeline(frame, chunks[2], app),
     }
     draw_input(frame, chunks[3], app);
     draw_footer(frame, chunks[4], app);
@@ -1868,9 +2366,26 @@ fn draw_header(frame: &mut ratatui::Frame, area: Rect, app: &App) {
     } else {
         String::new()
     };
+    let pipeline = if app.pipeline.is_active() {
+        format!(" · пайплайн: {}", app.pipeline.status.label())
+    } else if !app.pipeline_tool_modes.is_empty()
+        && app
+            .pipeline_tool_modes
+            .values()
+            .any(|mode| !mode.is_normal())
+    {
+        let changed = app
+            .pipeline_tool_modes
+            .values()
+            .filter(|mode| !mode.is_normal())
+            .count();
+        format!(" · режимы инструментов: {changed}")
+    } else {
+        String::new()
+    };
     let text = format!(
-        " lab16 · {} · {} · {}{}{}",
-        app.settings.model, mcp, app.status, scheduler, busy
+        " lab16 · {} · {} · {}{}{}{}",
+        app.settings.model, mcp, app.status, scheduler, pipeline, busy
     );
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(text, accent()))),
@@ -1896,7 +2411,7 @@ fn draw_tabs(frame: &mut ratatui::Frame, area: Rect, app: &App) {
         spans.push(Span::raw(" "));
     }
     spans.push(Span::styled(
-        "  · чат, журнал API, MCP-серверы и планировщик",
+        "  · чат, журнал API, MCP-серверы, планировщик и пайплайн",
         Style::default().fg(Color::DarkGray),
     ));
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -2009,6 +2524,10 @@ fn draw_input(frame: &mut ratatui::Frame, area: Rect, app: &App) {
                 " Планировщик ",
                 "список: ↑↓ выбор · a добавить · d удалить · Tab фокус · s старт/стоп · l MCP",
             ),
+            Tab::Pipeline => (
+                " Пайплайн MCP ",
+                "r запуск · p пауза/продолжить · x сброс · Tab фокус · Enter режим инструмента",
+            ),
             Tab::Chat => unreachable!(),
         };
         let block = Block::default()
@@ -2063,6 +2582,10 @@ fn draw_input(frame: &mut ratatui::Frame, area: Rect, app: &App) {
     }
 }
 
+fn is_pipeline_exchange(exchange: &Exchange) -> bool {
+    exchange.request.get("pipeline").is_some()
+}
+
 fn draw_api(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
     let chunks = Layout::default()
         .direction(Direction::Horizontal)
@@ -2074,7 +2597,7 @@ fn draw_api(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
 
 fn draw_api_list(frame: &mut ratatui::Frame, area: Rect, app: &App) {
     let mut lines = vec![Line::from(Span::styled(
-        "#  время  итер  статус  мс".to_string(),
+        "#  время  тип итер статус  мс".to_string(),
         Style::default().fg(Color::DarkGray),
     ))];
     if app.exchanges.is_empty() {
@@ -2093,11 +2616,17 @@ fn draw_api_list(frame: &mut ratatui::Frame, area: Rect, app: &App) {
         } else {
             Style::default()
         };
+        let source = if is_pipeline_exchange(exchange) {
+            "П"
+        } else {
+            "М"
+        };
         lines.push(Line::from(Span::styled(
             format!(
-                "{marker}{}  {}  {:>3}   {:<7} {:>5}",
+                "{marker}{}  {}  {} {:>3}   {:<7} {:>5}",
                 index + 1,
                 exchange.started_at,
+                source,
                 exchange.iteration,
                 exchange.status(),
                 exchange.duration_ms
@@ -2107,7 +2636,7 @@ fn draw_api_list(frame: &mut ratatui::Frame, area: Rect, app: &App) {
     }
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" Запросы к модели ")
+        .title(" Журнал API: модель и пайплайн ")
         .border_style(if app.api_focus == ApiFocus::List {
             Style::default().fg(Color::Cyan)
         } else {
@@ -2138,7 +2667,8 @@ fn draw_api_details(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
             .title(" Тело запроса ");
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                "Сделайте запрос в чате — здесь появится точное тело запроса к модели.",
+                "Сделайте запрос в чате или запустите пайплайн — здесь появятся \
+                 запросы к модели и вызовы MCP-инструментов.",
                 Style::default().fg(Color::Gray),
             )))
             .block(block)
@@ -2151,22 +2681,50 @@ fn draw_api_details(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(6),
+            Constraint::Length(7),
             Constraint::Length(1),
             Constraint::Min(4),
         ])
         .split(area);
 
+    let pipeline = exchange.request.get("pipeline");
+    let is_pipeline = pipeline.is_some();
+    let pipeline_event = pipeline
+        .and_then(|meta| meta.get("event"))
+        .and_then(Value::as_str)
+        .unwrap_or("tool");
+    let pipeline_step = pipeline
+        .and_then(|meta| meta.get("step"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let pipeline_tool = pipeline
+        .and_then(|meta| meta.get("tool"))
+        .and_then(Value::as_str)
+        .unwrap_or("—");
+    let pipeline_step_title = pipeline
+        .and_then(|meta| meta.get("step_title"))
+        .and_then(Value::as_str)
+        .unwrap_or("—");
+
     let usage = &exchange.usage;
+    let headline = if is_pipeline {
+        match pipeline_event {
+            "start" => format!("#{} · пайплайн · запуск", exchange.iteration),
+            "finish" => format!("#{} · пайплайн · завершение", exchange.iteration),
+            _ => format!(
+                "#{} · пайплайн · шаг {} · {}",
+                exchange.iteration, pipeline_step, pipeline_step_title
+            ),
+        }
+    } else {
+        format!(
+            "#{} · HTTP-запрос {}",
+            exchange.iteration, exchange.iteration
+        )
+    };
     let summary = vec![
         Line::from(vec![
-            Span::styled(
-                format!(
-                    "#{} · HTTP-запрос {}",
-                    exchange.iteration, exchange.iteration
-                ),
-                accent(),
-            ),
+            Span::styled(headline, accent()),
             Span::raw(format!(
                 " · {} · {} мс · {}",
                 exchange.started_at,
@@ -2174,15 +2732,26 @@ fn draw_api_details(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
                 exchange.status()
             )),
         ]),
-        Line::from(format!(
-            "модель: {} · инструментов в запросе: {}",
-            app.settings.model,
-            exchange.tool_names().len()
-        )),
-        Line::from(format!(
-            "tokens: prompt {} · completion {} · total {}",
-            usage.prompt_tokens, usage.completion_tokens, usage.total_tokens
-        )),
+        if is_pipeline {
+            Line::from(format!(
+                "источник: пайплайн MCP · инструмент: {pipeline_tool} · \
+                 HTTP-запроса к модели нет"
+            ))
+        } else {
+            Line::from(format!(
+                "модель: {} · инструментов в запросе: {}",
+                app.settings.model,
+                exchange.tool_names().len()
+            ))
+        },
+        if is_pipeline {
+            Line::from("tokens: — · шаг выполняется детерминированно".to_string())
+        } else {
+            Line::from(format!(
+                "tokens: prompt {} · completion {} · total {}",
+                usage.prompt_tokens, usage.completion_tokens, usage.total_tokens
+            ))
+        },
         Line::from(format!(
             "request: {} символов · response: {} символов",
             exchange.request.to_string().chars().count(),
@@ -2210,8 +2779,20 @@ fn draw_api_details(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
         chunks[0],
     );
 
+    let (request_tab, response_tab) = if is_pipeline {
+        match pipeline_event {
+            "start" => ("Описание", "Статус"),
+            "finish" => ("Итог", "Результат"),
+            _ => ("Аргументы", "Результат"),
+        }
+    } else {
+        ("Запрос", "Ответ")
+    };
     let mut tabs = Vec::new();
-    for side in [ApiSide::Request, ApiSide::Response] {
+    for (side, title) in [
+        (ApiSide::Request, request_tab),
+        (ApiSide::Response, response_tab),
+    ] {
         let style = if side == app.api_side {
             Style::default()
                 .fg(Color::Black)
@@ -2220,7 +2801,7 @@ fn draw_api_details(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
         } else {
             Style::default().fg(Color::Gray)
         };
-        tabs.push(Span::styled(format!(" {} ", side.title()), style));
+        tabs.push(Span::styled(format!(" {title} "), style));
         tabs.push(Span::raw(" "));
     }
     tabs.push(Span::styled(
@@ -2247,12 +2828,23 @@ fn draw_api_details(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
             .map(|line| Line::from(line.to_string()))
             .collect(),
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(match app.api_side {
+    let block_title = if is_pipeline {
+        match (pipeline_event, app.api_side) {
+            ("start", ApiSide::Request) => " Описание пайплайна ",
+            ("start", ApiSide::Response) => " Статус запуска ",
+            ("finish", _) => " Итог пайплайна ",
+            (_, ApiSide::Request) => " Аргументы MCP-вызова ",
+            (_, ApiSide::Response) => " Результат MCP-вызова ",
+        }
+    } else {
+        match app.api_side {
             ApiSide::Request => " Тело запроса к модели ",
             ApiSide::Response => " Тело ответа ",
-        })
+        }
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(block_title)
         .border_style(if app.api_focus == ApiFocus::Body {
             Style::default().fg(Color::Cyan)
         } else {
@@ -2947,6 +3539,340 @@ fn draw_scheduler_result(frame: &mut ratatui::Frame, area: Rect, app: &mut App) 
     frame.render_widget(paragraph.scroll((app.scheduler_scroll, 0)), area);
 }
 
+fn draw_pipeline(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(5), Constraint::Min(12)])
+        .split(area);
+    draw_pipeline_summary(frame, chunks[0], app);
+
+    let main = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(46), Constraint::Percentage(54)])
+        .split(chunks[1]);
+    draw_pipeline_steps(frame, main[0], app);
+
+    let right = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(5),
+            Constraint::Length(8),
+            Constraint::Min(5),
+        ])
+        .split(main[1]);
+    draw_pipeline_controls(frame, right[0], app);
+    draw_pipeline_tools(frame, right[1], app);
+    draw_pipeline_details(frame, right[2], app);
+}
+
+fn draw_pipeline_summary(frame: &mut ratatui::Frame, area: Rect, app: &App) {
+    let status_color = match app.pipeline.status {
+        PipelineStatus::Running => Color::Yellow,
+        PipelineStatus::Paused => Color::Magenta,
+        PipelineStatus::Completed => Color::Green,
+        PipelineStatus::Failed | PipelineStatus::Cancelled => Color::Red,
+        PipelineStatus::Idle => Color::Gray,
+    };
+    let current = app
+        .pipeline
+        .current_step
+        .map(|index| {
+            format!(
+                "{} из 3: {}",
+                index + 1,
+                pipeline::StepKind::ALL[index].title()
+            )
+        })
+        .unwrap_or_else(|| "—".into());
+    let news_ready = app.catalog.contains(pipeline::SEARCH_TOOL)
+        && app.catalog.contains(pipeline::SUMMARIZE_TOOL);
+    let results_ready = app.catalog.contains(pipeline::SAVE_TOOL);
+    let first = Line::from(vec![
+        Span::styled("статус: ", Style::default().fg(Color::DarkGray)),
+        Span::styled(
+            app.pipeline.status.label(),
+            Style::default()
+                .fg(status_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" · шаги: ", Style::default().fg(Color::DarkGray)),
+        Span::raw(app.pipeline.progress()),
+        Span::styled(" · сейчас: ", Style::default().fg(Color::DarkGray)),
+        Span::raw(current),
+        Span::styled(" · MCP news: ", Style::default().fg(Color::DarkGray)),
+        Span::styled(
+            if news_ready { "да" } else { "нет" },
+            Style::default().fg(if news_ready { Color::Green } else { Color::Red }),
+        ),
+        Span::styled(" · results: ", Style::default().fg(Color::DarkGray)),
+        Span::styled(
+            if results_ready { "да" } else { "нет" },
+            Style::default().fg(if results_ready {
+                Color::Green
+            } else {
+                Color::Red
+            }),
+        ),
+    ]);
+    let mut second = vec![Span::styled(
+        app.pipeline.message.clone(),
+        Style::default().fg(Color::Gray),
+    )];
+    if let Some(file) = &app.pipeline.last_file {
+        second.push(Span::styled(
+            format!(" · файл: {}", scheduler::result_path(file).display()),
+            Style::default().fg(Color::Green),
+        ));
+    }
+    let third = Line::from(Span::styled(
+        "Пайплайн: news_search → news_summarize → results_save. \
+         Следующий шаг запускается только на непустом результате предыдущего.",
+        Style::default().fg(Color::DarkGray),
+    ));
+    frame.render_widget(
+        Paragraph::new(vec![first, Line::from(second), third]).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Пайплайн MCP "),
+        ),
+        area,
+    );
+}
+
+fn draw_pipeline_steps(frame: &mut ratatui::Frame, area: Rect, app: &App) {
+    let mut lines = vec![Line::from(Span::styled(
+        "   #  шаг                            состояние",
+        Style::default().fg(Color::DarkGray),
+    ))];
+    let width = area.width.saturating_sub(2) as usize;
+    for (index, step) in app.pipeline.steps.iter().enumerate() {
+        let selected = index == app.pipeline.selected_step;
+        let marker = if selected { ">" } else { " " };
+        let text = truncate(
+            &format!(
+                "{marker}{} {}  {:<28}  {}",
+                step.status.icon(),
+                index + 1,
+                step.title(),
+                step.status.label()
+            ),
+            width.max(8),
+        );
+        let style = if selected {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            match step.status {
+                pipeline::StepStatus::Done => Style::default().fg(Color::Green),
+                pipeline::StepStatus::Running => Style::default().fg(Color::Yellow),
+                pipeline::StepStatus::Failed => Style::default().fg(Color::Red),
+                pipeline::StepStatus::Pending => Style::default().fg(Color::Gray),
+            }
+        };
+        lines.push(Line::from(Span::styled(text, style)));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "✓ выполнен · … выполняется · ○ будет · ✗ остановлен",
+        Style::default().fg(Color::DarkGray),
+    )));
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Шаги пайплайна ")
+        .border_style(pane_border_style(
+            app.pipeline_focus == PipelineFocus::Steps,
+        ));
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false }),
+        area,
+    );
+}
+
+fn draw_pipeline_controls(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
+    let chunks = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(34),
+            Constraint::Percentage(40),
+            Constraint::Percentage(26),
+        ])
+        .split(area);
+    let active = app.pipeline.is_active();
+    let paused = app.pipeline.status == PipelineStatus::Paused;
+    let labels = [
+        (
+            "▶ Запустить",
+            if active {
+                Color::DarkGray
+            } else {
+                Color::Green
+            },
+        ),
+        (
+            if paused {
+                "▶ Продолжить"
+            } else {
+                "⏸ Пауза"
+            },
+            if active {
+                Color::Yellow
+            } else {
+                Color::DarkGray
+            },
+        ),
+        ("↺ Сброс", Color::Gray),
+    ];
+    for (index, chunk) in chunks.iter().enumerate() {
+        let focused = app.pipeline_focus == PipelineFocus::Controls && app.pipeline_button == index;
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(format!(" {} ", index + 1))
+            .border_style(pane_border_style(focused));
+        let (label, color) = labels[index];
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!("[ {label} ]"),
+                Style::default().fg(color).add_modifier(Modifier::BOLD),
+            )))
+            .alignment(ratatui::layout::Alignment::Center)
+            .block(block),
+            *chunk,
+        );
+        app.pipeline_button_areas[index] = *chunk;
+    }
+}
+
+fn draw_pipeline_tools(frame: &mut ratatui::Frame, area: Rect, app: &App) {
+    let mut lines = vec![Line::from(Span::styled(
+        "   инструмент        режим",
+        Style::default().fg(Color::DarkGray),
+    ))];
+    for (index, (name, mode)) in app.pipeline_tool_modes_list().iter().enumerate() {
+        let selected =
+            app.pipeline_focus == PipelineFocus::Tools && index == app.pipeline_tool_selection;
+        let marker = if selected { ">" } else { " " };
+        let text = format!("{marker}  {:<16}  {}", name, mode.label());
+        let style = if selected {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            match mode {
+                ToolMode::Enabled => Style::default().fg(Color::Green),
+                ToolMode::Disabled => Style::default().fg(Color::Red),
+                ToolMode::Empty => Style::default().fg(Color::Yellow),
+                ToolMode::Error => Style::default().fg(Color::Magenta),
+            }
+        };
+        lines.push(Line::from(Span::styled(text, style)));
+    }
+    lines.push(Line::from(Span::styled(
+        "выкл: нет в запросе · пусто/ошибка: сбой в цепочке",
+        Style::default().fg(Color::DarkGray),
+    )));
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Инструменты · Enter режим ")
+        .border_style(pane_border_style(
+            app.pipeline_focus == PipelineFocus::Tools,
+        ));
+    frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+fn draw_pipeline_details(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let title = match app.pipeline.selected() {
+        Some(step) => {
+            let status_color = match step.status {
+                pipeline::StepStatus::Done => Color::Green,
+                pipeline::StepStatus::Running => Color::Yellow,
+                pipeline::StepStatus::Failed => Color::Red,
+                pipeline::StepStatus::Pending => Color::Gray,
+            };
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("Шаг {}: {}", step.kind.index() + 1, step.title()),
+                    accent(),
+                ),
+                Span::styled(" · ", Style::default().fg(Color::DarkGray)),
+                Span::styled(
+                    step.status.label(),
+                    Style::default()
+                        .fg(status_color)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]));
+            lines.push(Line::from(Span::styled(
+                format!("инструмент: {}", step.tool()),
+                Style::default().fg(Color::DarkGray),
+            )));
+            if let Some(started) = step.started_at {
+                lines.push(Line::from(Span::styled(
+                    format!(
+                        "начат: {} · длительность: {} мс",
+                        started.format("%H:%M:%S"),
+                        step.duration_ms
+                    ),
+                    Style::default().fg(Color::DarkGray),
+                )));
+            }
+            lines.push(Line::from(format!("описание: {}", step.detail)));
+            if let Some(error) = &step.error {
+                lines.push(Line::from(Span::styled(
+                    format!("причина остановки: {error}"),
+                    Style::default().fg(Color::Red),
+                )));
+            }
+            lines.push(Line::from(""));
+            if step.log.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    if step.status == pipeline::StepStatus::Pending {
+                        "Шаг ещё впереди: его детали появятся во время выполнения."
+                    } else {
+                        "Детали шага пока пусты."
+                    },
+                    Style::default().fg(Color::Gray),
+                )));
+            } else {
+                lines.push(Line::from(Span::styled(
+                    "Журнал шага:",
+                    Style::default().fg(Color::DarkGray),
+                )));
+                for line in &step.log {
+                    push_text(&mut lines, line, 1);
+                }
+            }
+            format!(" Детали шага {} ", step.kind.index() + 1)
+        }
+        None => {
+            lines.push(Line::from(Span::styled(
+                "Выберите шаг слева.",
+                Style::default().fg(Color::Gray),
+            )));
+            " Детали шага ".into()
+        }
+    };
+    let block = Block::default().borders(Borders::ALL).title(title);
+    let paragraph = Paragraph::new(lines)
+        .block(block)
+        .wrap(Wrap { trim: false });
+    let inner_height = area.height.saturating_sub(2) as usize;
+    let total = paragraph.line_count(area.width.saturating_sub(2));
+    let max_scroll = total.saturating_sub(inner_height);
+    let scroll = if app.pipeline_scroll == u16::MAX {
+        max_scroll
+    } else {
+        (app.pipeline_scroll as usize).min(max_scroll)
+    };
+    app.pipeline_scroll = scroll.min(u16::MAX as usize) as u16;
+    frame.render_widget(paragraph.scroll((app.pipeline_scroll, 0)), area);
+}
+
 fn set_input_cursor(frame: &mut ratatui::Frame, area: Rect, chars: usize) {
     let inner_width = area.width.saturating_sub(2);
     let used = 2u16.saturating_add(chars.min(u16::MAX as usize) as u16);
@@ -3066,6 +3992,15 @@ fn draw_footer(frame: &mut ratatui::Frame, area: Rect, app: &App) {
         Tab::Scheduler => {
             "↑↓ выбор · a добавить · d удалить · Enter редактировать/запустить · s старт/стоп · r сейчас · l MCP"
         }
+        Tab::Pipeline if app.pipeline_focus == PipelineFocus::Tools => {
+            "↑↓ выбрать инструмент · Enter: вкл → выкл → пусто → ошибка · Tab к кнопкам"
+        }
+        Tab::Pipeline if app.pipeline_focus == PipelineFocus::Controls => {
+            "←→ выбрать кнопку · Enter нажать · r запуск · p пауза/продолжить · x сброс"
+        }
+        Tab::Pipeline => {
+            "↑↓ выбрать шаг · PgUp/PgDn детали · r запуск · p пауза · x сброс · Tab фокус"
+        }
     };
     let first = match &app.banner {
         Some((message, true)) => Line::from(Span::styled(
@@ -3084,9 +4019,9 @@ fn draw_footer(frame: &mut ratatui::Frame, area: Rect, app: &App) {
     let second = if app.busy {
         " q/Ctrl+C выход · идёт запрос к модели"
     } else if app.scheduler.jobs.iter().any(|job| job.busy) {
-        " q выход · идёт фоновая задача · 1 Чат · 2 API · 3 MCP · 4 Планировщик"
+        " q выход · идёт фоновая задача · 1 Чат · 2 API · 3 MCP · 4 Планировщик · 5 Пайплайн"
     } else {
-        " q выход · 1 Чат · 2 API · 3 MCP · 4 Планировщик"
+        " q выход · 1 Чат · 2 API · 3 MCP · 4 Планировщик · 5 Пайплайн"
     };
     frame.render_widget(
         Paragraph::new(vec![
@@ -3248,14 +4183,16 @@ mod tests {
     }
 
     #[test]
-    fn four_tabs_exist() {
-        assert_eq!(Tab::ALL.len(), 4);
+    fn five_tabs_exist() {
+        assert_eq!(Tab::ALL.len(), 5);
         assert_eq!(Tab::Chat.number(), 1);
         assert_eq!(Tab::Api.number(), 2);
         assert_eq!(Tab::Mcp.number(), 3);
         assert_eq!(Tab::Scheduler.number(), 4);
+        assert_eq!(Tab::Pipeline.number(), 5);
         assert_eq!(Tab::Mcp.title(), "MCP");
         assert_eq!(Tab::Scheduler.title(), "Планировщик");
+        assert_eq!(Tab::Pipeline.title(), "Пайплайн");
     }
 
     #[test]
@@ -3467,7 +4404,7 @@ mod tests {
     }
 
     #[test]
-    fn render_shows_four_tabs() {
+    fn render_shows_five_tabs() {
         let backend = TestBackend::new(120, 30);
         let mut terminal = Terminal::new(backend).unwrap();
         let mut app = app();
@@ -3485,6 +4422,7 @@ mod tests {
         assert!(text.contains("2 API"));
         assert!(text.contains("3 MCP"));
         assert!(text.contains("4 Планировщик"));
+        assert!(text.contains("5 Пайплайн"));
         assert!(!text.contains("Память"));
         assert!(!text.contains("Настройки"));
     }
@@ -3858,5 +4796,288 @@ mod tests {
         assert!(text.contains("первая задача"));
         assert!(text.contains("вторая задача"));
         assert!(text.contains("7 мин"));
+    }
+
+    #[test]
+    fn pipeline_tab_switches_modes_and_controls() {
+        let mut app = app();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        assert_eq!(handle_key(&mut app, key(KeyCode::Char('5'))), Action::None);
+        assert_eq!(app.tab, Tab::Pipeline);
+        assert_eq!(app.pipeline_focus, PipelineFocus::Steps);
+        assert_eq!(app.pipeline_tool_mode(0), ToolMode::Enabled);
+
+        assert_eq!(handle_key(&mut app, key(KeyCode::Tab)), Action::None);
+        assert_eq!(app.pipeline_focus, PipelineFocus::Tools);
+        assert_eq!(handle_key(&mut app, key(KeyCode::Enter)), Action::None);
+        assert_eq!(app.pipeline_tool_mode(0), ToolMode::Disabled);
+        assert_eq!(
+            app.catalog.mode(app.pipeline_tool_name(0).unwrap()),
+            ToolMode::Disabled
+        );
+        assert_eq!(handle_key(&mut app, key(KeyCode::Enter)), Action::None);
+        assert_eq!(app.pipeline_tool_mode(0), ToolMode::Empty);
+        assert_eq!(handle_key(&mut app, key(KeyCode::Enter)), Action::None);
+        assert_eq!(app.pipeline_tool_mode(0), ToolMode::Error);
+        assert_eq!(handle_key(&mut app, key(KeyCode::Enter)), Action::None);
+        assert_eq!(app.pipeline_tool_mode(0), ToolMode::Enabled);
+
+        assert_eq!(handle_key(&mut app, key(KeyCode::Tab)), Action::None);
+        assert_eq!(app.pipeline_focus, PipelineFocus::Controls);
+        app.pipeline_button = 0;
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter)),
+            Action::PipelineRun
+        );
+        app.pipeline_button = 1;
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter)),
+            Action::PipelinePause
+        );
+        app.pipeline_button = 2;
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter)),
+            Action::PipelineReset
+        );
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Char('r'))),
+            Action::PipelineRun
+        );
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Char('p'))),
+            Action::PipelinePause
+        );
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Char('x'))),
+            Action::PipelineReset
+        );
+    }
+
+    #[test]
+    fn pipeline_begin_pause_resume_and_reset() {
+        let mut app = app();
+        let control = app.begin_pipeline().unwrap();
+        assert_eq!(app.pipeline.status, PipelineStatus::Running);
+        assert!(app.pipeline.is_active());
+        assert!(app.begin_pipeline().is_err());
+
+        assert!(app.toggle_pipeline_pause().unwrap());
+        assert_eq!(app.pipeline.status, PipelineStatus::Paused);
+        assert!(control.is_paused());
+        assert!(!app.toggle_pipeline_pause().unwrap());
+        assert_eq!(app.pipeline.status, PipelineStatus::Running);
+        assert!(!control.is_paused());
+
+        app.reset_pipeline();
+        assert_eq!(app.pipeline.status, PipelineStatus::Idle);
+        assert!(control.is_cancelled());
+        assert!(app.pipeline.steps.iter().all(|step| {
+            step.status == pipeline::StepStatus::Pending && step.started_at.is_none()
+        }));
+    }
+
+    #[test]
+    fn pipeline_events_render_steps_tools_and_details() {
+        let backend = TestBackend::new(150, 48);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut app = app();
+        app.tab = Tab::Pipeline;
+        app.begin_pipeline().unwrap();
+        app.apply_pipeline_event(PipelineEvent::StepStarted {
+            index: 0,
+            detail: "news_search · экономика · последние 24 часа".into(),
+        });
+        app.apply_pipeline_event(PipelineEvent::StepLog {
+            index: 0,
+            line: "ВВП вырос на 3% — Мок".into(),
+        });
+        app.apply_pipeline_event(PipelineEvent::StepFinished {
+            index: 0,
+            ok: true,
+            detail: "найдено новостей: 1".into(),
+            error: None,
+        });
+        app.apply_pipeline_event(PipelineEvent::StepStarted {
+            index: 1,
+            detail: "news_summarize · статей: 1".into(),
+        });
+        app.toggle_pipeline_pause().unwrap();
+        app.pipeline.selected_step = 0;
+
+        terminal
+            .draw(|frame| render_for_test(frame, &mut app))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<Vec<_>>()
+            .join("");
+        assert!(text.contains("Пайплайн MCP"));
+        assert!(text.contains("Поиск новостей по экономике"));
+        assert!(text.contains("Саммари каждой новости"));
+        assert!(text.contains("Сохранение саммари"));
+        assert!(text.contains("news_search"));
+        assert!(text.contains("news_summarize"));
+        assert!(text.contains("results_save"));
+        assert!(text.contains("пусто"));
+        assert!(text.contains("ошибка"));
+        assert!(text.contains("Запустить"));
+        assert!(text.contains("Продолжить"));
+        assert!(text.contains("Сброс"));
+        assert!(text.contains("пауза"));
+        assert!(text.contains("Детали шага 1"));
+        assert!(text.contains("ВВП вырос"));
+    }
+
+    #[test]
+    fn mouse_click_on_pipeline_run_button() {
+        let backend = TestBackend::new(150, 48);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut app = app();
+        app.tab = Tab::Pipeline;
+        terminal
+            .draw(|frame| render_for_test(frame, &mut app))
+            .unwrap();
+        let area = app.pipeline_button_areas[0];
+        assert!(area.width > 2 && area.height > 2);
+        assert_eq!(
+            handle_mouse(
+                &mut app,
+                mouse(
+                    MouseEventKind::Down(MouseButton::Left),
+                    area.x + 1,
+                    area.y + 1
+                )
+            ),
+            Action::PipelineRun
+        );
+        assert_eq!(app.pipeline_focus, PipelineFocus::Controls);
+        assert_eq!(app.pipeline_button, 0);
+    }
+
+    #[test]
+    fn pipeline_calls_are_visible_in_api_tab() {
+        let backend = TestBackend::new(160, 44);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut app = app();
+        app.push_exchange(pipeline_start_exchange(1, Local::now()));
+        let arguments = json!({"query": "экономика", "language": "ru"});
+        app.push_exchange(pipeline_call_exchange(
+            1,
+            pipeline::SEARCH_TOOL,
+            &arguments,
+            &Ok(json!({"articles": [{"title": "ВВП вырос"}]})),
+            "12:00:00".into(),
+            17,
+        ));
+        assert!(is_pipeline_exchange(&app.exchanges[1]));
+        assert_eq!(app.exchanges[1].request["pipeline"]["step"], 1);
+        assert_eq!(
+            app.exchanges[1].response.as_ref().unwrap()["result"]["articles"][0]["title"],
+            "ВВП вырос"
+        );
+
+        app.tab = Tab::Api;
+        terminal
+            .draw(|frame| render_for_test(frame, &mut app))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<Vec<_>>()
+            .join("");
+        assert!(text.contains("Журнал API: модель и пайплайн"));
+        assert!(text.contains("пайплайн · шаг 1"));
+        assert!(text.contains("источник: пайплайн MCP"));
+        assert!(text.contains("news_search"));
+        assert!(text.contains("Аргументы MCP-вызова"));
+        assert!(text.contains("экономика"));
+
+        app.api_side = ApiSide::Response;
+        terminal
+            .draw(|frame| render_for_test(frame, &mut app))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<Vec<_>>()
+            .join("");
+        assert!(text.contains("Результат MCP-вызова"));
+        assert!(text.contains("ВВП вырос"));
+
+        app.api_selection = 0;
+        app.api_side = ApiSide::Request;
+        terminal
+            .draw(|frame| render_for_test(frame, &mut app))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<Vec<_>>()
+            .join("");
+        assert!(text.contains("пайплайн · запуск"));
+        assert!(text.contains("Описание пайплайна"));
+        assert!(text.contains("HTTP-запроса к модели нет"));
+    }
+
+    #[test]
+    fn pipeline_tool_logger_sends_exchange_to_api_journal() {
+        let (tx, rx) = mpsc::channel();
+        let logger = PipelineToolLogger {
+            catalog: ToolCatalog::local_only(),
+            tx,
+            generation: 7,
+            run_number: 2,
+        };
+        let result = logger.invoke("calculate", &json!({"expression": "2+2"}));
+        assert_eq!(result.unwrap()["result"], 4.0);
+        match rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("событие API")
+        {
+            AppEvent::PipelineApi {
+                generation,
+                exchange,
+            } => {
+                assert_eq!(generation, 7);
+                assert_eq!(exchange.request["pipeline"]["run"], 2);
+                assert_eq!(exchange.request["tool"], "calculate");
+                assert_eq!(exchange.request["arguments"]["expression"], "2+2");
+                assert_eq!(exchange.response.unwrap()["result"]["result"], 4.0);
+                assert!(exchange.error.is_none());
+            }
+            other => panic!("неожиданное событие: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn failed_pipeline_call_exchange_has_error_status() {
+        let exchange = pipeline_call_exchange(
+            3,
+            pipeline::SUMMARIZE_TOOL,
+            &json!({"title": "Новость"}),
+            &Err("саммари недоступно".into()),
+            "12:00:01".into(),
+            5,
+        );
+        assert_eq!(exchange.status(), "error");
+        assert_eq!(exchange.error.as_deref(), Some("саммари недоступно"));
+        assert_eq!(exchange.request["pipeline"]["step"], 2);
+        assert_eq!(
+            exchange.request["pipeline"]["step_title"],
+            "Саммари каждой новости"
+        );
     }
 }
