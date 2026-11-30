@@ -9,7 +9,7 @@
         "@modelcontextprotocol/server-github"
       ],
       "env": {},
-      "auto_connect": false
+      "auto_connect": true
     },
     {
       "label": "news",

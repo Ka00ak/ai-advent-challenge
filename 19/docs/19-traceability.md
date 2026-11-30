@@ -19,4 +19,4 @@
 | 15 | Режимы влияют и на чат | `ToolCatalog::schemas`, `ToolCatalog::execute` | `disabled_tool_is_hidden_and_cannot_be_called`, `empty_and_error_modes_replace_real_call` |
 | 16 | UI на русском, клавиши | подписи, подсказки, `handle_pipeline_key` | TUI-тесты пайплайна |
 | 17 | Нет сети в тестах по умолчанию | локальный HTTP-mock, `#[ignore]` для живого NewsAPI | `tests/pipeline_mcp.rs`, `live_news_search` |
-| 18 | Пайплайн виден во вкладке `2 API` | `AgentEvent::Exchange` → `AppEvent::Agent`, `AppEvent::PipelineApi` для старта/финиша, записи `П`/`М` | `pipeline_start_and_model_requests_are_visible_in_api_tab`, `pipeline_finish_exchange_shows_outcome_in_api_tab` |
+| 18 | Пайплайн виден во вкладке `2 API` только реальными запросами | `AgentEvent::Exchange` → `AppEvent::PipelineExchange`, `api_labels` для `МП`, без синтетических записей | `pipeline_model_requests_are_visible_in_api_tab` |
