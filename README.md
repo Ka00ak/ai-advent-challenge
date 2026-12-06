@@ -17,4 +17,9 @@
 | [13](./13) | 18.11.2026 | Rust, ratatui | `cd 13 && cargo run -- --data-dir ./data tui` |
 | [14](./14) | 19.11.2026 | Rust, ratatui | `cd 14 && cargo run -- --data-dir ./data tui` |
 | [15](./15) | 20.11.2026 | Rust, ratatui | `cd 15 && cargo run -- --data-dir ./data tui` |
-| [16](./16) | 24.11.2026 | Rust, ratatui | `cd 16 && cargo run -- tui` |
+| [16](./16) | 23.11.2026 | Rust, ratatui | `cd 16 && cargo run -- tui` |
+| [17](./17) | 24.11.2026 | Rust, ratatui | `cd 17 && cargo run -- tui` |
+| [18](./18) | 25.11.2026 | Rust, ratatui | `cd 18 && cargo run -- tui` |
+| [19](./19) | 26.11.2026 | Rust, ratatui | `cd 19 && cargo run -- tui` |
+| [20](./20) | 27.11.2026 | Rust, ratatui | `cd 20 && cargo run -- tui` |
+| [21](./21) | 30.11.2026 | Rust, Web | `cd 21 && cargo run` |
