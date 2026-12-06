@@ -1,0 +1,47 @@
+{
+  "app": "Day 21 — Document Indexing",
+  "version": "0.1.0",
+  "generated_at": "2026-12-06T23:29:55.406789229+07:00",
+  "corpus_dir": "documents",
+  "corpus_fingerprint": "ae38fba6421800b9",
+  "embedding": {
+    "model": "hashed-tfidf-v1",
+    "dimension": 384,
+    "tokenizer": "unicode words, lowercase, stopwords, 6-char prefixes",
+    "features": "unigrams + bigrams + prefixes, signed FNV-1a hashing",
+    "note": "Локальная модель: без сети, полностью воспроизводима. DeepSeek используется для RAG-ответа."
+  },
+  "config": {
+    "fixed_size": 1200,
+    "fixed_overlap": 150,
+    "structural_target": 1300,
+    "structural_max": 1800,
+    "tiny_threshold": 240
+  },
+  "counts": {
+    "documents": 12,
+    "pages": 79.82,
+    "chars": 141677,
+    "chunks_fixed": 189,
+    "chunks_structural": 208
+  },
+  "files": [
+    {
+      "name": "fixed.json",
+      "path": "index/fixed.json",
+      "strategy": "fixed",
+      "chunks": 189,
+      "bytes": 1882181,
+      "saved_at": "2026-12-06T23:29:55.390044422+07:00"
+    },
+    {
+      "name": "structural.json",
+      "path": "index/structural.json",
+      "strategy": "structural",
+      "chunks": 208,
+      "bytes": 1982403,
+      "saved_at": "2026-12-06T23:29:55.390044422+07:00"
+    }
+  ],
+  "build_ms": 264
+}

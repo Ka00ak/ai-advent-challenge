@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#070b14">
+  <title>Day 21 · Индексация документов</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="ambient ambient-a"></div>
+  <div class="ambient ambient-b"></div>
+
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="#overview" data-nav="overview" aria-label="Day 21">
+        <span class="brand-mark">21</span>
+        <span class="brand-text">
+          <strong>Document<br>Indexing</strong>
+          <small>AI Advent · Day 21</small>
+        </span>
+      </a>
+
+      <nav class="nav" aria-label="Разделы">
+        <button class="nav-item active" data-nav="overview"><span class="nav-icon">◈</span><span>Обзор</span></button>
+        <button class="nav-item" data-nav="indexing"><span class="nav-icon">⌁</span><span>Индексация</span></button>
+        <button class="nav-item" data-nav="chunks"><span class="nav-icon">▤</span><span>Чанки</span></button>
+        <button class="nav-item" data-nav="search"><span class="nav-icon">⌕</span><span>Поиск</span></button>
+        <button class="nav-item" data-nav="rag"><span class="nav-icon">✦</span><span>RAG</span></button>
+        <button class="nav-item" data-nav="tests"><span class="nav-icon">✓</span><span>Проверки</span></button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="mini-status" id="sidebar-status">
+          <span class="dot"></span>
+          <span>подключение…</span>
+        </div>
+        <div class="sidebar-meta">
+          <span>Rust · JSON · 384d</span>
+          <span id="sidebar-version">v0.1.0</span>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="crumbs">
+          <span class="crumbs-dim">AI Advent</span>
+          <span class="crumbs-sep">/</span>
+          <span>Day 21</span>
+          <span class="crumbs-sep">/</span>
+          <strong id="crumb-current">Обзор</strong>
+        </div>
+        <div class="topbar-actions">
+          <div class="pill" id="top-docs"><span class="pill-dot"></span><span>— документов</span></div>
+          <div class="pill" id="top-pages">— страниц</div>
+          <div class="pill pill-deepseek" id="top-deepseek"><span class="dot"></span><span>DeepSeek</span></div>
+          <button class="button button-ghost" id="reindex-top" title="Пересобрать оба индекса">↻ Пересобрать</button>
+        </div>
+      </header>
+
+      <div class="notice" id="global-error" hidden></div>
+
+      <!-- ОБЗОР -->
+      <section class="view active" id="view-overview">
+        <div class="hero">
+          <div class="hero-copy">
+            <div class="eyebrow"><span class="eyebrow-line"></span> Лабораторная 21 · индексация документов</div>
+            <h1>Индекс, который<br><span class="grad">видно насквозь</span></h1>
+            <p class="hero-lead">
+              Документы → чанки → эмбеддинги → JSON-индекс. Две стратегии нарезки
+              сравниваются по разрывам предложений, функций, таблиц и списков,
+              а также по сохранённому контексту.
+            </p>
+            <div class="hero-actions">
+              <button class="button button-primary" data-nav="indexing">Смотреть сравнение <span>→</span></button>
+              <button class="button button-ghost" data-nav="search">Проверить поиск</button>
+              <button class="button button-ghost" data-nav="rag">Спросить DeepSeek</button>
+            </div>
+            <div class="hero-badges">
+              <span class="badge badge-mint">2 индекса сохранены</span>
+              <span class="badge">hashed TF-IDF · 384d</span>
+              <span class="badge">offline-first</span>
+            </div>
+          </div>
+          <div class="hero-panel">
+            <div class="hero-panel-top">
+              <span class="mono">index/manifest.json</span>
+              <span class="status-chip" id="hero-build-status">—</span>
+            </div>
+            <div class="hero-rings">
+              <div class="ring" id="ring-chunks">
+                <svg viewBox="0 0 120 120"><circle class="ring-bg" cx="60" cy="60" r="50"></circle><circle class="ring-fg" cx="60" cy="60" r="50"></circle></svg>
+                <div class="ring-label"><strong>—</strong><span>чанков</span></div>
+              </div>
+              <div class="ring ring-purple" id="ring-context">
+                <svg viewBox="0 0 120 120"><circle class="ring-bg" cx="60" cy="60" r="50"></circle><circle class="ring-fg" cx="60" cy="60" r="50"></circle></svg>
+                <div class="ring-label"><strong>—</strong><span>контекст</span></div>
+              </div>
+            </div>
+            <div class="hero-panel-grid" id="hero-panel-grid"></div>
+          </div>
+        </div>
+
+        <div class="metric-grid" id="overview-metrics"></div>
+
+        <div class="section-head">
+          <div><span class="kicker">Пайплайн</span><h2>Семь шагов за один проход</h2></div>
+          <span class="muted" id="pipeline-total">—</span>
+        </div>
+        <div class="pipeline" id="pipeline-strip"></div>
+
+        <div class="two-col">
+          <article class="panel panel-corpus">
+            <div class="panel-head">
+              <div><span class="kicker">Корпус</span><h3>Документы</h3></div>
+              <span class="badge" id="corpus-format-line">—</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table" id="corpus-table">
+                <thead><tr><th>Документ</th><th>Формат</th><th class="num">Страниц</th><th class="num">Символов</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-head">
+              <div><span class="kicker">Выводы</span><h3>Что показало сравнение</h3></div>
+              <button class="link-button" data-nav="indexing">Все метрики →</button>
+            </div>
+            <ul class="findings" id="findings-list"></ul>
+          </article>
+        </div>
+
+        <div class="section-head">
+          <div><span class="kicker">Стратегии</span><h2>Два способа резать документы</h2></div>
+          <span class="muted">одинаковый эмбеддинг, честное сравнение</span>
+        </div>
+        <div class="strategy-grid" id="strategy-cards"></div>
+      </section>
+
+      <!-- ИНДЕКСАЦИЯ -->
+      <section class="view" id="view-indexing">
+        <div class="section-head section-head-first">
+          <div>
+            <span class="kicker">Сравнение нарезки</span>
+            <h2>Что именно ломается</h2>
+            <p class="section-sub">Метрики считаются по флагам границ в каждом чанке. Обе версии индекса лежат в <span class="mono">index/</span>.</p>
+          </div>
+          <button class="button button-primary" id="reindex-main">↻ Пересобрать индекс</button>
+        </div>
+
+        <div class="index-files" id="index-files"></div>
+
+        <div class="strategy-grid" id="strategy-cards-detail"></div>
+
+        <article class="panel comparison-panel">
+          <div class="panel-head">
+            <div><span class="kicker">Метрики</span><h3>Сравнительная таблица</h3></div>
+            <div class="legend">
+              <span><i class="legend-dot fixed"></i> fixed</span>
+              <span><i class="legend-dot structural"></i> structural</span>
+              <span class="muted">лучше — подсвечено</span>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="compare-table">
+              <thead>
+                <tr><th>Метрика</th><th class="num">fixed</th><th class="num">structural</th><th>разница</th><th>лучше</th></tr>
+              </thead>
+              <tbody id="compare-body"></tbody>
+            </table>
+          </div>
+        </article>
+
+        <div class="section-head">
+          <div><span class="kicker">Примеры</span><h2>Проблемные и удачные чанки</h2></div>
+          <span class="muted">фрагменты из реального индекса</span>
+        </div>
+        <div class="example-grid">
+          <div>
+            <div class="mini-head"><span class="dot dot-red"></span><h3>Fixed: что разорвано</h3></div>
+            <div class="example-list" id="fixed-examples"></div>
+          </div>
+          <div>
+            <div class="mini-head"><span class="dot dot-mint"></span><h3>Structural: контекст сохранён</h3></div>
+            <div class="example-list" id="structural-examples"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ЧАНКИ -->
+      <section class="view" id="view-chunks">
+        <div class="section-head section-head-first">
+          <div>
+            <span class="kicker">Инспектор индекса</span>
+            <h2>Чанки и метаданные</h2>
+            <p class="section-sub">Каждый чанк: source, title, section, chunk_id, позиция, тип, флаги границ и превью эмбеддинга.</p>
+          </div>
+          <div class="chunk-stats" id="chunk-stats"></div>
+        </div>
+
+        <div class="toolbar">
+          <div class="segmented" id="chunk-strategy">
+            <button data-strategy="fixed">fixed</button>
+            <button class="active" data-strategy="structural">structural</button>
+          </div>
+          <label class="field field-grow">
+            <span class="field-icon">⌕</span>
+            <input id="chunk-q" type="search" placeholder="Фильтр по тексту, разделу, файлу…" autocomplete="off">
+          </label>
+          <select id="chunk-kind" class="select" aria-label="Тип чанка">
+            <option value="">все типы</option>
+          </select>
+          <label class="switch"><input id="chunk-problems" type="checkbox"><span></span>только проблемные</label>
+          <button class="button button-ghost" id="chunk-apply">Применить</button>
+        </div>
+
+        <div class="chunk-list" id="chunk-list"></div>
+        <div class="pagination" id="chunk-pagination" hidden>
+          <button class="button button-ghost" id="chunk-prev">← Назад</button>
+          <span class="muted" id="chunk-page-info">—</span>
+          <button class="button button-ghost" id="chunk-next">Вперёд →</button>
+        </div>
+      </section>
+
+      <!-- ПОИСК -->
+      <section class="view" id="view-search">
+        <div class="search-hero">
+          <span class="kicker">Семантический поиск</span>
+          <h2>Найдите фрагмент по смыслу</h2>
+          <p class="section-sub">Косинусная близость между эмбеддингом запроса и векторами чанков. Вопрос не обязан совпадать с текстом дословно.</p>
+          <form class="search-form" id="search-form">
+            <input id="search-query" type="text" placeholder="Например: как маршрутизируются одинаковые имена инструментов MCP?" autocomplete="off">
+            <button class="button button-primary" type="submit">Искать <span>→</span></button>
+          </form>
+          <div class="examples-row" id="search-examples"></div>
+          <div class="search-options">
+            <div class="segmented" id="search-strategy">
+              <button data-strategy="fixed">fixed</button>
+              <button class="active" data-strategy="structural">structural</button>
+            </div>
+            <label class="inline-field">top-k
+              <select id="search-topk" class="select">
+                <option>3</option><option selected>5</option><option>8</option><option>12</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="search-meta" id="search-meta"></div>
+        <div class="search-results" id="search-results">
+          <div class="empty-state">
+            <div class="empty-icon">⌕</div>
+            <p>Введите запрос или выберите пример. Поиск работает без DeepSeek API.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- RAG -->
+      <section class="view" id="view-rag">
+        <div class="section-head section-head-first">
+          <div>
+            <span class="kicker">Retrieval-Augmented Generation</span>
+            <h2>Ответ по найденным источникам</h2>
+            <p class="section-sub">Сначала поиск top-k по индексу, затем DeepSeek Chat Completions с требованием цитировать фрагменты.</p>
+          </div>
+          <div class="api-card" id="api-card"></div>
+        </div>
+
+        <div class="rag-layout">
+          <div class="panel rag-form-panel">
+            <div class="panel-head"><div><span class="kicker">Вопрос</span><h3>Что спросить?</h3></div></div>
+            <form id="rag-form">
+              <textarea id="rag-query" rows="5" placeholder="Например: как устроен планировщик фоновых задач и где сохраняются результаты?"></textarea>
+              <div class="examples-row" id="rag-examples"></div>
+              <div class="rag-options">
+                <div class="segmented" id="rag-strategy">
+                  <button data-strategy="fixed">fixed</button>
+                  <button class="active" data-strategy="structural">structural</button>
+                </div>
+                <label class="inline-field">источников
+                  <select id="rag-topk" class="select">
+                    <option>3</option><option selected>5</option><option>8</option>
+                  </select>
+                </label>
+              </div>
+              <button class="button button-primary button-wide" type="submit" id="rag-submit">Спросить DeepSeek <span>✦</span></button>
+              <p class="form-note">Ключ читается только на сервере из <span class="mono">DEEPSEEK_API_KEY</span> и не попадает в браузер.</p>
+            </form>
+          </div>
+
+          <div class="panel rag-answer-panel">
+            <div class="panel-head">
+              <div><span class="kicker">Ответ</span><h3>С опорой на индекс</h3></div>
+              <span class="status-chip" id="rag-status-chip">ожидание</span>
+            </div>
+            <div id="rag-answer">
+              <div class="empty-state">
+                <div class="empty-icon">✦</div>
+                <p>Задайте вопрос. Ответ появится вместе со списком источников и оценками сходства.</p>
+              </div>
+            </div>
+            <div id="rag-sources"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ТЕСТЫ -->
+      <section class="view" id="view-tests">
+        <div class="section-head section-head-first">
+          <div>
+            <span class="kicker">Контроль качества</span>
+            <h2>Быстрые проверки индекса</h2>
+            <p class="section-sub">Те же проверки доступны в терминале: <span class="mono">cargo test</span> и <span class="mono">cargo run -- test</span>.</p>
+          </div>
+          <button class="button button-primary" id="tests-run">▶ Прогнать проверки</button>
+        </div>
+        <div class="test-summary" id="test-summary"></div>
+        <div class="check-list" id="check-list"></div>
+      </section>
+
+      <footer class="footer">
+        <span>Day 21 · document indexing · Rust + vanilla web</span>
+        <span class="mono" id="footer-index">index/</span>
+      </footer>
+    </main>
+  </div>
+
+  <div class="toast-stack" id="toast-stack"></div>
+  <div class="busy-overlay" id="busy-overlay" hidden>
+    <div class="busy-card">
+      <div class="spinner"></div>
+      <strong id="busy-title">Пересобираем индекс…</strong>
+      <span id="busy-detail">документы → чанки → эмбеддинги → JSON</span>
+    </div>
+  </div>
+</body>
+</html>

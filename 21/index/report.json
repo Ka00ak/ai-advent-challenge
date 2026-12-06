@@ -1,0 +1,734 @@
+{
+  "app": "Day 21 — Document Indexing",
+  "version": "0.1.0",
+  "title": "Индексация документов",
+  "subtitle": "Две стратегии нарезки, локальные эмбеддинги, JSON-индексы и RAG",
+  "generated_at": "2026-12-06T23:29:55.406583235+07:00",
+  "embedding": {
+    "model": "hashed-tfidf-v1",
+    "dimension": 384,
+    "tokenizer": "unicode words, lowercase, stopwords, 6-char prefixes",
+    "features": "unigrams + bigrams + prefixes, signed FNV-1a hashing",
+    "note": "Локальная модель: без сети, полностью воспроизводима. DeepSeek используется для RAG-ответа."
+  },
+  "config": {
+    "fixed_size": 1200,
+    "fixed_overlap": 150,
+    "structural_target": 1300,
+    "structural_max": 1800,
+    "tiny_threshold": 240
+  },
+  "corpus": {
+    "documents": 12,
+    "pages": 79.82,
+    "chars": 141677,
+    "words": 15319,
+    "headings": 66,
+    "formats": {
+      "markdown": 7,
+      "pdf": 1,
+      "rust": 4
+    },
+    "per_document": [
+      {
+        "id": "16-mcp",
+        "source": "documents/16-mcp.md",
+        "title": "День 16 — MCP-клиент и смешанный набор инструментов",
+        "format": "markdown",
+        "format_label": "Markdown",
+        "pages": 4.02,
+        "chars": 7232,
+        "words": 880,
+        "headings": 11,
+        "is_code": false
+      },
+      {
+        "id": "17-mcp-manager",
+        "source": "documents/17-mcp-manager.md",
+        "title": "День 17 — вкладка «MCP»: просмотр и подключение серверов",
+        "format": "markdown",
+        "format_label": "Markdown",
+        "pages": 3.37,
+        "chars": 6073,
+        "words": 797,
+        "headings": 7,
+        "is_code": false
+      },
+      {
+        "id": "17-news-mcp",
+        "source": "documents/17-news-mcp.md",
+        "title": "День 17 — локальный NewsAPI MCP-сервер",
+        "format": "markdown",
+        "format_label": "Markdown",
+        "pages": 3.17,
+        "chars": 5712,
+        "words": 728,
+        "headings": 8,
+        "is_code": false
+      },
+      {
+        "id": "18-scheduler",
+        "source": "documents/18-scheduler.md",
+        "title": "День 18 — планировщик фоновых задач",
+        "format": "markdown",
+        "format_label": "Markdown",
+        "pages": 4.91,
+        "chars": 8846,
+        "words": 1031,
+        "headings": 10,
+        "is_code": false
+      },
+      {
+        "id": "19-pipeline",
+        "source": "documents/19-pipeline.md",
+        "title": "День 19 — пайплайн из MCP-инструментов через LLM",
+        "format": "markdown",
+        "format_label": "Markdown",
+        "pages": 4.99,
+        "chars": 8974,
+        "words": 1155,
+        "headings": 8,
+        "is_code": false
+      },
+      {
+        "id": "20-orchestration",
+        "source": "documents/20-orchestration.md",
+        "title": "День 20 — оркестрация MCP: несколько серверов, маршрутизация и отказоустойчивость",
+        "format": "markdown",
+        "format_label": "Markdown",
+        "pages": 4.22,
+        "chars": 7604,
+        "words": 961,
+        "headings": 8,
+        "is_code": false
+      },
+      {
+        "id": "20-readme",
+        "source": "documents/20-readme.md",
+        "title": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
+        "format": "markdown",
+        "format_label": "Markdown",
+        "pages": 17.65,
+        "chars": 31776,
+        "words": 4138,
+        "headings": 14,
+        "is_code": false
+      },
+      {
+        "id": "agent",
+        "source": "documents/agent.rs",
+        "title": "Агент из Дня 6: цикл «запрос → tool_calls → результаты → запрос».",
+        "format": "rust",
+        "format_label": "Rust",
+        "pages": 6.58,
+        "chars": 11836,
+        "words": 937,
+        "headings": 0,
+        "is_code": true
+      },
+      {
+        "id": "llm",
+        "source": "documents/llm.rs",
+        "title": "OpenAI-совместимые DTO и блокирующий HTTP-клиент Chat Completions.",
+        "format": "rust",
+        "format_label": "Rust",
+        "pages": 6.31,
+        "chars": 11350,
+        "words": 880,
+        "headings": 0,
+        "is_code": true
+      },
+      {
+        "id": "mcp",
+        "source": "documents/mcp.rs",
+        "title": "MCP-клиент поверх официального Rust SDK `rmcp`.",
+        "format": "rust",
+        "format_label": "Rust",
+        "pages": 6.96,
+        "chars": 12523,
+        "words": 969,
+        "headings": 0,
+        "is_code": true
+      },
+      {
+        "id": "rag-handbook",
+        "source": "documents/rag-handbook.pdf",
+        "title": "Векторный поиск и RAG",
+        "format": "pdf",
+        "format_label": "PDF",
+        "pages": 7.0,
+        "chars": 10597,
+        "words": 1328,
+        "headings": 0,
+        "is_code": false
+      },
+      {
+        "id": "tools",
+        "source": "documents/tools.rs",
+        "title": "Локальные инструменты из Дня 6: калькулятор, время и конвертер валют.",
+        "format": "rust",
+        "format_label": "Rust",
+        "pages": 10.64,
+        "chars": 19154,
+        "words": 1515,
+        "headings": 0,
+        "is_code": true
+      }
+    ]
+  },
+  "strategies": [
+    {
+      "strategy": "fixed",
+      "label": "Фиксированное окно",
+      "description": "Окно 1200 символов, перекрытие 150 символов. Границы не учитывают разметку.",
+      "index_file": "index/fixed.json",
+      "index_bytes": 1882181,
+      "stats": {
+        "strategy": "fixed",
+        "chunk_count": 189,
+        "total_chars": 161344,
+        "total_embedded_chars": 161344,
+        "total_tokens": 44912,
+        "avg_chars": 853.67,
+        "median_chars": 804,
+        "min_chars": 132,
+        "max_chars": 1200,
+        "avg_tokens": 237.63,
+        "sentence_splits": 131,
+        "function_splits": 46,
+        "table_splits": 28,
+        "list_splits": 63,
+        "chunks_breaking_anything": 177,
+        "contextless": 85,
+        "tiny": 3,
+        "oversize": 0,
+        "code_chunks": 58,
+        "code_without_signature": 16,
+        "markdown_chunks": 113,
+        "with_heading_context": 104,
+        "sentence_break_pct": 69.31,
+        "function_break_pct": 79.31,
+        "table_break_pct": 24.78,
+        "list_break_pct": 55.75,
+        "chunks_breaking_anything_pct": 93.65,
+        "contextless_pct": 44.97,
+        "tiny_pct": 1.59,
+        "oversize_pct": 0.0,
+        "kinds": {
+          "code": 95,
+          "list": 17,
+          "prose": 58,
+          "table": 19
+        },
+        "size_buckets": [
+          {
+            "label": "< 240",
+            "min": 0,
+            "max": 240,
+            "count": 3,
+            "percent": 1.59
+          },
+          {
+            "label": "240–600",
+            "min": 240,
+            "max": 600,
+            "count": 6,
+            "percent": 3.17
+          },
+          {
+            "label": "600–1200",
+            "min": 600,
+            "max": 1200,
+            "count": 173,
+            "percent": 91.53
+          },
+          {
+            "label": "1200–1800",
+            "min": 1200,
+            "max": 1800,
+            "count": 7,
+            "percent": 3.7
+          },
+          {
+            "label": "1800+",
+            "min": 1800,
+            "max": null,
+            "count": 0,
+            "percent": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "strategy": "structural",
+      "label": "Структурная нарезка",
+      "description": "Заголовки Markdown, top-level элементы Rust, абзацы PDF/TXT. Цель 1300 символов, максимум 1800.",
+      "index_file": "index/structural.json",
+      "index_bytes": 1982403,
+      "stats": {
+        "strategy": "structural",
+        "chunk_count": 208,
+        "total_chars": 139237,
+        "total_embedded_chars": 155126,
+        "total_tokens": 38766,
+        "avg_chars": 669.41,
+        "median_chars": 610,
+        "min_chars": 25,
+        "max_chars": 1788,
+        "avg_tokens": 186.38,
+        "sentence_splits": 11,
+        "function_splits": 20,
+        "table_splits": 3,
+        "list_splits": 4,
+        "chunks_breaking_anything": 34,
+        "contextless": 4,
+        "tiny": 34,
+        "oversize": 0,
+        "code_chunks": 73,
+        "code_without_signature": 4,
+        "markdown_chunks": 117,
+        "with_heading_context": 208,
+        "sentence_break_pct": 5.29,
+        "function_break_pct": 27.4,
+        "table_break_pct": 2.56,
+        "list_break_pct": 3.42,
+        "chunks_breaking_anything_pct": 16.35,
+        "contextless_pct": 1.92,
+        "tiny_pct": 16.35,
+        "oversize_pct": 0.0,
+        "kinds": {
+          "code": 110,
+          "list": 31,
+          "prose": 49,
+          "table": 18
+        },
+        "size_buckets": [
+          {
+            "label": "< 240",
+            "min": 0,
+            "max": 240,
+            "count": 34,
+            "percent": 16.35
+          },
+          {
+            "label": "240–600",
+            "min": 240,
+            "max": 600,
+            "count": 66,
+            "percent": 31.73
+          },
+          {
+            "label": "600–1200",
+            "min": 600,
+            "max": 1200,
+            "count": 86,
+            "percent": 41.35
+          },
+          {
+            "label": "1200–1800",
+            "min": 1200,
+            "max": 1800,
+            "count": 22,
+            "percent": 10.58
+          },
+          {
+            "label": "1800+",
+            "min": 1800,
+            "max": null,
+            "count": 0,
+            "percent": 0.0
+          }
+        ]
+      }
+    }
+  ],
+  "comparison": [
+    {
+      "key": "chunk_count",
+      "label": "Количество чанков",
+      "fixed": 189.0,
+      "structural": 208.0,
+      "unit": "шт",
+      "direction": "neutral",
+      "better": "none",
+      "note": "Меньше чанков — компактнее индекс, но важна полнота покрытия."
+    },
+    {
+      "key": "avg_chars",
+      "label": "Средний размер",
+      "fixed": 853.67,
+      "structural": 669.41,
+      "unit": "симв.",
+      "direction": "neutral",
+      "better": "none",
+      "note": "Структурные чанки менее однородны."
+    },
+    {
+      "key": "max_chars",
+      "label": "Максимальный размер",
+      "fixed": 1200.0,
+      "structural": 1788.0,
+      "unit": "симв.",
+      "direction": "neutral",
+      "better": "none",
+      "note": "Слишком крупные чанки хуже помещаются в контекст."
+    },
+    {
+      "key": "total_tokens",
+      "label": "Оценка токенов",
+      "fixed": 44912.0,
+      "structural": 38766.0,
+      "unit": "tok",
+      "direction": "lower",
+      "better": "structural",
+      "note": "Оценка по эвристике ~3.6 символа на токен."
+    },
+    {
+      "key": "sentence_splits",
+      "label": "Разрывы предложений",
+      "fixed": 131.0,
+      "structural": 11.0,
+      "unit": "чанков",
+      "direction": "lower",
+      "better": "structural",
+      "note": "Чанк начинается или заканчивается внутри предложения."
+    },
+    {
+      "key": "function_splits",
+      "label": "Разрывы функций",
+      "fixed": 46.0,
+      "structural": 20.0,
+      "unit": "чанков",
+      "direction": "lower",
+      "better": "structural",
+      "note": "Граница чанка попала внутрь top-level элемента Rust."
+    },
+    {
+      "key": "table_splits",
+      "label": "Разрывы таблиц",
+      "fixed": 28.0,
+      "structural": 3.0,
+      "unit": "чанков",
+      "direction": "lower",
+      "better": "structural",
+      "note": "Граница чанка попала внутрь Markdown-таблицы."
+    },
+    {
+      "key": "list_splits",
+      "label": "Разрывы списков",
+      "fixed": 63.0,
+      "structural": 4.0,
+      "unit": "чанков",
+      "direction": "lower",
+      "better": "structural",
+      "note": "Граница чанка попала внутрь пункта списка."
+    },
+    {
+      "key": "breaks_anything",
+      "label": "Разрывают что-либо",
+      "fixed": 177.0,
+      "structural": 34.0,
+      "unit": "чанков",
+      "direction": "lower",
+      "better": "structural",
+      "note": "Объединение разрывов предложения, функции, таблицы и списка."
+    },
+    {
+      "key": "contextless",
+      "label": "Без контекста",
+      "fixed": 85.0,
+      "structural": 4.0,
+      "unit": "чанков",
+      "direction": "lower",
+      "better": "structural",
+      "note": "Нет заголовка раздела или сигнатуры кода в самом чанке."
+    },
+    {
+      "key": "with_heading_context",
+      "label": "С контекстом",
+      "fixed": 104.0,
+      "structural": 208.0,
+      "unit": "чанков",
+      "direction": "higher",
+      "better": "structural",
+      "note": "Заголовок/сигнатура присутствуют или добавлены в префикс."
+    },
+    {
+      "key": "tiny",
+      "label": "Очень мелкие",
+      "fixed": 3.0,
+      "structural": 34.0,
+      "unit": "чанков",
+      "direction": "lower",
+      "better": "fixed",
+      "note": "Меньше порога мелкого чанка; могут быть шумом."
+    },
+    {
+      "key": "oversize",
+      "label": "Сверх лимита",
+      "fixed": 0.0,
+      "structural": 0.0,
+      "unit": "чанков",
+      "direction": "lower",
+      "better": "none",
+      "note": "Больше выбранного максимума стратегии."
+    },
+    {
+      "key": "index_bytes",
+      "label": "Размер индекса",
+      "fixed": 1882181.0,
+      "structural": 1982403.0,
+      "unit": "байт",
+      "direction": "lower",
+      "better": "fixed",
+      "note": "JSON с текстом, метаданными и векторами."
+    },
+    {
+      "key": "build_ms",
+      "label": "Сборка",
+      "fixed": 83.0,
+      "structural": 79.0,
+      "unit": "мс",
+      "direction": "lower",
+      "better": "structural",
+      "note": "Нарезка + эмбеддинги (без записи файлов)."
+    }
+  ],
+  "examples": {
+    "fixed_problems": [
+      {
+        "chunk_id": "fixed-0060",
+        "source": "documents/20-orchestration.md",
+        "title": "День 20 — оркестрация MCP: несколько серверов, маршрутизация и отказоустойчивость",
+        "section": "Шаги и условия перехода",
+        "kind": "prose",
+        "chars": 775,
+        "start": 5247,
+        "end": 6445,
+        "context_prefix": "",
+        "text": "| `title`, `description`, `content`, `url`, `source`, `published_at`, `max_sentences=3` | у каждой статьи непустой `summary` |\n| 5 | Итог | `results_save` | `name=orchestration-…md`, общий Markdown, `overwrite=false` | непустые `name` и `bytes` |\n\nВетки 1–2 и 3–4 выполняются в двух потоках (`std::thread::scope`). Пауза\nпроверяется перед каждым ходом модели в каждой ветке; уже начатый\nHTTP-запрос или MCP-вызов дорабатывает. Отмена выставляет общий\n`AtomicBool`, обе ветки завершаются, а запоздавшие события игнорируются по\nпоколению запуска.\n\nШаг 5 запускается после `join` обеих веток:\n\n- обе успешны → `завершён`, файл содержит оба раздела;\n- одна упала → `завершён с предупреждением`, файл содержит недоступную ветку\n  как «Недоступно» с причиной;\n- обе упали → `остано",
+        "flags": [
+          "разрыв предложения",
+          "разрыв таблицы",
+          "разрыв списка",
+          "без контекста"
+        ]
+      },
+      {
+        "chunk_id": "fixed-0081",
+        "source": "documents/20-readme.md",
+        "title": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
+        "section": "Пайплайн оркестрации",
+        "kind": "table",
+        "chars": 772,
+        "start": 15739,
+        "end": 16938,
+        "context_prefix": "",
+        "text": "CP-вызов доработает; следующий ход модели ждёт. Повторное `p`\n   продолжает.\n6. `x` отменяет текущий запуск и очищает состояние шагов.\n\nШаги:\n\n| № | Ветка | Инструмент | Что делает LLM | Условие перехода дальше |\n|---|---|---|---|---|\n| 1 | GitHub | `search_repositories` | ищет 10 репозиториев широким запросом `stars:>1000`; страница выбирается псевдослучайно по времени запуска | массив `items` непуст |\n| 2 | GitHub | `list_issues` | отдельный ход на каждый репозиторий: `state=open`, `sort=updated`, `direction=desc`, `per_page=10`; pull request'ы отфильтровываются, остаются 3 issue | каждый репозиторий обработан, ошибка инструмента останавливает ветку |\n| 3 | Новости | `news_search` | ищет новости по экономике мира; при пустом ответе пробует 48 часов, затем без ",
+        "flags": [
+          "разрыв предложения",
+          "разрыв таблицы",
+          "разрыв списка",
+          "без контекста"
+        ]
+      },
+      {
+        "chunk_id": "fixed-0004",
+        "source": "documents/16-mcp.md",
+        "title": "День 16 — MCP-клиент и смешанный набор инструментов",
+        "section": "3. Единый каталог инструментов",
+        "kind": "code",
+        "chars": 873,
+        "start": 3148,
+        "end": 4348,
+        "context_prefix": "",
+        "text": "_time`,\n  `convert_currency`;\n- `McpClient::schemas()` — 26 схем GitHub MCP.\n\nИтого **29 функций** в `ChatRequest.tools`. При совпадении имён локальный\nинструмент имеет приоритет; в текущем наборе коллизий нет.\n\nДень 17 добавил второй сервер — локальный NewsAPI MCP с тремя `news_*`\nинструментами, поэтому текущий запрос содержит уже 32 схемы. Подробности:\n[`17-news-mcp.md`](17-news-mcp.md).\n\n```rust\npub fn execute(&self, name: &str, arguments: &Value) -> Value {\n    if self.local.contains(name) {\n        return local_result_or_error(...);\n    }\n    if let Some(mcp) = &self.mcp && mcp.has_tool(name) {\n        return mcp.call_tool(name, arguments)...;\n    }\n    json!({\"error\": format!(\"неизвестный инструмент «{name}»\")})\n}\n```\n\nОшибка инструмента не прерывает диалог: она сериализуется в `tool`-сообщение,\nи модель может исправить аргументы или объяснить проблему.\n\n",
+        "flags": [
+          "разрыв предложения",
+          "разрыв списка",
+          "без контекста"
+        ]
+      }
+    ],
+    "structural_good": [
+      {
+        "chunk_id": "structural-0009",
+        "source": "documents/16-mcp.md",
+        "title": "День 16 — MCP-клиент и смешанный набор инструментов",
+        "section": "7. TUI: вкладки",
+        "kind": "prose",
+        "chars": 713,
+        "start": 7407,
+        "end": 8457,
+        "context_prefix": "День 16 — MCP-клиент и смешанный набор инструментов → 7. TUI: вкладки",
+        "text": "В Дне 16 было две вкладки. День 17 добавил третью:\n[`17-mcp-manager.md`](17-mcp-manager.md).\n\n- `1 Чат` — история сообщений, вызовы инструментов (`→ имя(аргументы)`),\n  результаты (`← имя`), поле ввода.\n- `2 API` — список запросов, сводка, точное тело запроса/ответа.\n- `3 MCP` — список серверов, статус, команда, `tools/list`; подключение,\n  отключение, добавление и удаление серверов.\n\nТест `three_tabs_exist` проверяет `Tab::ALL = [Chat, Api, Mcp]`, а\n`render_shows_three_tabs` — что на экране нет посторонних вкладок вроде\n`Память` или `Настройки`.\n\nСнимки реального TUI сохранены как текст:\n[`results/day16-tui-chat.txt`](results/day16-tui-chat.txt),\n[`results/day16-tui-api.txt`](results/day16-tui-api.txt).",
+        "flags": [
+          "контекст сохранён"
+        ]
+      },
+      {
+        "chunk_id": "structural-0002",
+        "source": "documents/16-mcp.md",
+        "title": "День 16 — MCP-клиент и смешанный набор инструментов",
+        "section": "2. MCP-клиент",
+        "kind": "code",
+        "chars": 888,
+        "start": 1386,
+        "end": 2441,
+        "context_prefix": "День 16 — MCP-клиент и смешанный набор инструментов → 2. MCP-клиент",
+        "text": "Используется официальный Rust SDK [`rmcp`](https://crates.io/crates/rmcp) 3.11\nс feature `transport-child-process`.\n\n```rust\nlet command = tokio::process::Command::new(&config.command).configure(|command| {\n    command.args(&config.args);\n    // GITHUB_PERSONAL_ACCESS_TOKEN и др.\n});\nlet transport = TokioChildProcess::new(command)?;\nlet service = ().serve(transport).await?;          // initialize\nlet tools = service.list_all_tools().await?;       // tools/list (все страницы)\nlet params = CallToolRequestParams::new(name)\n    .with_arguments(arguments);\nlet result = service.call_tool(params).await?;     // tools/call\n```\n\n`McpClient` держит tokio-runtime и `RunningService`. Наружу отдаёт\nсинхронные методы `connect`, `tools`, `call_tool`: TUI и агент работают в\nобычных потоках, а MCP-протокол живёт в tokio-runtime. При `Drop` соединение\nзакрывается, дочерний процесс завершается.",
+        "flags": [
+          "контекст сохранён"
+        ]
+      },
+      {
+        "chunk_id": "structural-0010",
+        "source": "documents/16-mcp.md",
+        "title": "День 16 — MCP-клиент и смешанный набор инструментов",
+        "section": "8. Обработка ошибок",
+        "kind": "table",
+        "chars": 537,
+        "start": 8498,
+        "end": 9342,
+        "context_prefix": "День 16 — MCP-клиент и смешанный набор инструментов → 8. Обработка ошибок",
+        "text": "| Ситуация | Поведение |\n|---|---|\n| `npx`/сеть недоступны | TUI/CLI продолжают с локальными инструментами и показывают предупреждение; `--require-mcp` делает это ошибкой |\n| инструмент вернул `isError` | результат уходит модели с `is_error: true` |\n| неизвестное имя инструмента | `{\"error\": ...}` в tool-сообщении |\n| неверный JSON аргументов | агент передаёт `{}`; ошибку вернёт сам инструмент |\n| превышен лимит итераций | `AgentError::Iterations`, запросы уже в API-журнале |\n| нет ключа модели | сообщение в TUI/CLI, код выхода 2 |",
+        "flags": [
+          "контекст сохранён"
+        ]
+      }
+    ],
+    "structural_problems": [
+      {
+        "chunk_id": "structural-0105",
+        "source": "documents/20-readme.md",
+        "title": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
+        "section": "TUI",
+        "kind": "table",
+        "chars": 1054,
+        "start": 35610,
+        "end": 37392,
+        "context_prefix": "День 20 — оркестрация MCP в TUI (Rust + ratatui) → TUI",
+        "text": "`↑↓` | выбрать задачу (фокус на списке) или прокрутить результат |\n| в планировщике: `a` | добавить новую фоновую задачу |\n| в планировщике: `d`, затем `y` | удалить выбранную задачу |\n| в планировщике: `Enter` | редактировать поле или нажать кнопку |\n| в планировщике: `s` | запустить / остановить выбранную задачу |\n| в планировщике: `r` | выполнить выбранную задачу один раз сейчас |\n| в планировщике: `l` | перечитать последний файл задачи через MCP `results_read` |\n| в планировщике: клик по кнопке | запустить / остановить выбранную задачу |\n| в пайплайне: `r` | запустить пайплайн |\n| в пайплайне: `p` / `Space` | пауза / продолжение |\n| в пайплайне: `x` | сбросить пайплайн и отменить текущий запуск |\n| в пайплайне: `↑↓` | выбрать шаг (фокус на шагах) или инструмент (фокус на инструментах) |\n| в пайплайне: `Enter` | переключить режим инструмента (`вкл → выкл → пусто → ошибка`) или нажать выбранную кнопку |\n| в пайплайне: `Tab` | фокус: шаги → инструменты → кнопки |\n| в пайплайне: `←→` |",
+        "flags": [
+          "разрыв предложения",
+          "разрыв таблицы",
+          "контекст сохранён"
+        ]
+      },
+      {
+        "chunk_id": "structural-0106",
+        "source": "documents/20-readme.md",
+        "title": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
+        "section": "TUI",
+        "kind": "table",
+        "chars": 400,
+        "start": 37393,
+        "end": 38033,
+        "context_prefix": "День 20 — оркестрация MCP в TUI (Rust + ratatui) → TUI",
+        "text": "`PgUp/PgDn`, `Home/End` | прокрутить детали выбранного шага |\n| в пайплайне: клик по кнопке | запустить / пауза-продолжить / сбросить |\n| колесо мыши | прокрутка чата, API-тела, панелей MCP, результата планировщика или деталей шага |\n| в форме MCP: `Tab`/`↑↓` | перейти к следующему/предыдущему полю |\n| в форме MCP: `Enter` | сохранить (на последнем поле); `Esc` — отмена |\n| `q`, `Ctrl+C` | выход |",
+        "flags": [
+          "разрыв предложения",
+          "разрыв таблицы",
+          "контекст сохранён"
+        ]
+      }
+    ]
+  },
+  "pipeline": [
+    {
+      "key": "load",
+      "name": "1. Загрузка корпуса",
+      "detail": "12 документов → plain text (Markdown, Rust, TXT, PDF)",
+      "ms": 23,
+      "ok": true
+    },
+    {
+      "key": "fixed-chunk",
+      "name": "2. Фиксированная нарезка",
+      "detail": "189 чанков по 1200 символов с перекрытием 150",
+      "ms": 4,
+      "ok": true
+    },
+    {
+      "key": "fixed-embed",
+      "name": "3. Эмбеддинги fixed",
+      "detail": "hashed TF-IDF, 384 измерений, 189 векторов",
+      "ms": 79,
+      "ok": true
+    },
+    {
+      "key": "structural-chunk",
+      "name": "4. Структурная нарезка",
+      "detail": "208 чанков по заголовкам, разделам и элементам кода",
+      "ms": 3,
+      "ok": true
+    },
+    {
+      "key": "structural-embed",
+      "name": "5. Эмбеддинги structural",
+      "detail": "контекстный префикс входит в эмбеддинг; 208 векторов",
+      "ms": 76,
+      "ok": true
+    },
+    {
+      "key": "save",
+      "name": "6. Сохранение индексов",
+      "detail": "index/fixed.json и index/structural.json + метаданные",
+      "ms": 16,
+      "ok": true
+    },
+    {
+      "key": "compare",
+      "name": "7. Сравнение",
+      "detail": "15 метрик, 3 примеров проблемных чанков",
+      "ms": 0,
+      "ok": true
+    }
+  ],
+  "timings": {
+    "corpus_load_ms": 23,
+    "fixed_build_ms": 4,
+    "fixed_embed_ms": 79,
+    "structural_build_ms": 3,
+    "structural_embed_ms": 76,
+    "save_ms": 16,
+    "total_ms": 201
+  },
+  "files": [
+    {
+      "name": "fixed.json",
+      "path": "index/fixed.json",
+      "strategy": "fixed",
+      "chunks": 189,
+      "bytes": 1882181,
+      "saved_at": "2026-12-06T23:29:55.390044422+07:00"
+    },
+    {
+      "name": "structural.json",
+      "path": "index/structural.json",
+      "strategy": "structural",
+      "chunks": 208,
+      "bytes": 1982403,
+      "saved_at": "2026-12-06T23:29:55.390044422+07:00"
+    }
+  ],
+  "summary": {
+    "winner": "structural",
+    "winner_label": "Структурная нарезка",
+    "fixed_wins": 2,
+    "structural_wins": 9,
+    "neutral": 4,
+    "findings": [
+      "Корпус: 12 документов, 79.8 страниц, 141677 символов, 3 формата.",
+      "Чанков: 189 при фиксированной нарезке и 208 при структурной.",
+      "Разрывы предложений: 131 → 11 (92% меньше).",
+      "Без контекста: 85 → 4 чанка; с заголовком/сигнатурой: 104 → 208.",
+      "Разрывы функций: 46 → 20, таблиц: 28 → 3, списков: 63 → 4.",
+      "Цена структурной нарезки: 34 мелких чанка, индекс на 5.3% больше fixed."
+    ],
+    "total_chunks": 397,
+    "documents": 12,
+    "pages": 79.82,
+    "formats": 3
+  }
+}
