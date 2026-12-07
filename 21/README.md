@@ -249,3 +249,7 @@ cargo run -- test
 - **JSON выбран вместо FAISS/SQLite** для прозрачности: индексы можно открыть,
   сравнить и показать в интерфейсе. Для сотен тысяч чанков понадобился бы
   ANN-индекс и SQLite/FAISS.
+
+## Result
+
+https://github.com/user-attachments/assets/b1a99047-0cac-4997-aef7-a9c10c283f57
