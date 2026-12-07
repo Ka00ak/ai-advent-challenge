@@ -244,3 +244,9 @@ top-20 → top-5, порог 0.42.
   восстановления.
 - Полный прогон сценариев — 20 ходов × 2 вызова DeepSeek (resolve + answer),
   около 70 секунд.
+
+## Result
+
+https://github.com/user-attachments/assets/ae574fd4-ff49-4d1a-bbed-42606a850e92
+
+https://github.com/user-attachments/assets/9d7a9cd2-cc91-42e9-9462-090fd82b7d52
