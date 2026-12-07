@@ -1,0 +1,1312 @@
+{
+  "app": "Day 22 — First RAG Request",
+  "strategy": "structural",
+  "top_k": 5,
+  "model": "deepseek-chat",
+  "created_at": "2026-12-07T00:04:48.829546485+07:00",
+  "rows": [
+    {
+      "id": "q01",
+      "question": "Какой интервал в минутах допустим для фоновой задачи планировщика?",
+      "expected": "От 1 до 1440 минут; по умолчанию 1 минута.",
+      "expected_source": "documents/18-scheduler.md",
+      "gold_terms": [
+        "1440"
+      ],
+      "expected_terms": [
+        "1",
+        "1440"
+      ],
+      "retrieval_hit": true,
+      "retrieval_rank": 1,
+      "retrieved": [
+        {
+          "rank": 1,
+          "score": 0.3374,
+          "chunk_id": "structural-0033",
+          "source": "documents/18-scheduler.md",
+          "title": "День 18 — планировщик фоновых задач",
+          "section": "Пользовательский сценарий",
+          "matched_terms": [
+            "интервал",
+            "минутах",
+            "допустим",
+            "задачи",
+            "планировщика"
+          ],
+          "preview": "1. `cargo run -- tui`, вкладка `4 Планировщик`.\n2. `a` — добавить задачу; `↑↓` в списке — выбрать существующую.\n3. Ввести текст задачи, например `собирай новости по экономике в мире`.\n4. Задать интервал в минутах; по умолчанию `1`, допустимо от `1` до `1440`.\n",
+          "matches_gold": true
+        },
+        {
+          "rank": 2,
+          "score": 0.194,
+          "chunk_id": "structural-0042",
+          "source": "documents/18-scheduler.md",
+          "title": "День 18 — планировщик фоновых задач",
+          "section": "Файлы результатов",
+          "matched_terms": [
+            "интервал",
+            "задачи",
+            "планировщика"
+          ],
+          "preview": "Каталог по умолчанию — `scheduler-results/` внутри проекта. Переопределяется\n`LAB18_SCHEDULER_DIR` (наследуется дочерним `results-mcp`). Имя файла — время\nначала запроса и номер задачи:\n\n```text\n2026-11-30_12-34-56-job-2.md\n```\n\nПри совпадении имени добавляетс",
+          "matches_gold": false
+        },
+        {
+          "rank": 3,
+          "score": 0.1699,
+          "chunk_id": "structural-0085",
+          "source": "documents/20-readme.md",
+          "title": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
+          "section": "Планировщик фоновых задач",
+          "matched_terms": [
+            "интервал",
+            "задачи",
+            "планировщика"
+          ],
+          "preview": "- у каждой задачи свой интервал и свой фоновый таймер; интервал проверяется\n  при старте: целое число от 1 до 1440 минут;\n- для запуска планировщика нужен подключённый MCP-сервер `results`; если он\n  выключен на вкладке `3 MCP`, старт блокируется с понятным со",
+          "matches_gold": false
+        },
+        {
+          "rank": 4,
+          "score": 0.1685,
+          "chunk_id": "structural-0001",
+          "source": "documents/16-mcp.md",
+          "title": "День 16 — MCP-клиент и смешанный набор инструментов",
+          "section": "1. Задача",
+          "matched_terms": [
+            "задачи"
+          ],
+          "preview": "1. Установить MCP SDK/клиент и подключиться к готовому MCP-серверу.\n2. Получить от сервера список инструментов.\n3. Передать схемы инструментов в запрос к модели вместе с локальными\n   инструментами Дня 6.\n4. Дать модели выбрать инструмент и аргументы; вызвать ",
+          "matches_gold": false
+        },
+        {
+          "rank": 5,
+          "score": 0.1556,
+          "chunk_id": "structural-0110",
+          "source": "documents/20-readme.md",
+          "title": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
+          "section": "Проверка",
+          "matched_terms": [
+            "интервал",
+            "задачи",
+            "планировщика"
+          ],
+          "preview": "- `tests/pipeline_mcp.rs` — настоящие stdio-серверы `lab16 fixture-mcp`\n  (имитация GitHub), `lab16 news-mcp` и `lab16 results-mcp`, `Agent` и\n  сценарный `ChatClient`: успешный отчёт по трём серверам, недоступный GitHub,\n  пустые новости, ошибка саммари, ошиб",
+          "matches_gold": false
+        }
+      ],
+      "rag": {
+        "answer": "Допустимый интервал — целое число от `1` до `1440` минут; по умолчанию `1` [1][3]. Противоречий между источниками нет.",
+        "latency_ms": 931,
+        "usage": {
+          "completion_tokens": 46,
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 1693,
+          "prompt_tokens": 1693,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 1739
+        },
+        "error": null
+      },
+      "no_rag": {
+        "answer": "Не знаю — это зависит от конкретной системы/платформы (cron, systemd, Windows Task Scheduler, облачный планировщик и т.п.), а универсального допустимого интервала нет. Уточни, о каком планировщике речь.",
+        "latency_ms": 888,
+        "usage": {
+          "completion_tokens": 63,
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 106,
+          "prompt_tokens": 106,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 169
+        },
+        "error": null
+      },
+      "rag_correct": true,
+      "no_rag_correct": false,
+      "error_kind": "ok",
+      "missing_terms": []
+    },
+    {
+      "id": "q02",
+      "question": "Где сохраняются результаты запусков планировщика и какой переменной окружения задаётся каталог?",
+      "expected": "Каталог scheduler-results/; переопределяется переменной LAB18_SCHEDULER_DIR.",
+      "expected_source": "documents/20-readme.md",
+      "gold_terms": [
+        "scheduler-results",
+        "LAB18_SCHEDULER_DIR"
+      ],
+      "expected_terms": [
+        "scheduler-results",
+        "LAB18_SCHEDULER_DIR"
+      ],
+      "retrieval_hit": false,
+      "retrieval_rank": null,
+      "retrieved": [
+        {
+          "rank": 1,
+          "score": 0.21,
+          "chunk_id": "structural-0085",
+          "source": "documents/20-readme.md",
+          "title": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
+          "section": "Планировщик фоновых задач",
+          "matched_terms": [
+            "сохраняются",
+            "запусков",
+            "планировщика"
+          ],
+          "preview": "- у каждой задачи свой интервал и свой фоновый таймер; интервал проверяется\n  при старте: целое число от 1 до 1440 минут;\n- для запуска планировщика нужен подключённый MCP-сервер `results`; если он\n  выключен на вкладке `3 MCP`, старт блокируется с понятным со",
+          "matches_gold": false
+        },
+        {
+          "rank": 2,
+          "score": 0.192,
+          "chunk_id": "structural-0056",
+          "source": "documents/19-pipeline.md",
+          "title": "День 19 — пайплайн из MCP-инструментов через LLM",
+          "section": "Режимы сбоев",
+          "matched_terms": [
+            "результаты",
+            "запусков",
+            "каталог"
+          ],
+          "preview": "| Режим | Схема в запросе к модели | Прямой вызов | Пайплайн |\n|---|---|---|---|\n| `вкл` | есть | реальный MCP | обычное выполнение |\n| `выкл` | нет | ошибка «отключён пользователем» | остановка на шаге с этой ошибкой |\n| `пусто` | есть | пустой успешный JSON ",
+          "matches_gold": false
+        },
+        {
+          "rank": 3,
+          "score": 0.1787,
+          "chunk_id": "structural-0032",
+          "source": "documents/18-scheduler.md",
+          "title": "День 18 — планировщик фоновых задач",
+          "section": "День 18 — планировщик фоновых задач",
+          "matched_terms": [
+            "сохраняются",
+            "результаты",
+            "запусков",
+            "планировщика",
+            "каталог"
+          ],
+          "preview": "Планировщик — надстройка над агентом Дня 17. Он не меняет формат запроса к\nмодели и не заводит второй каталог инструментов: каждый запуск вызывает тот же\n`Agent::run`, поэтому модель видит локальные инструменты Дня 6 и инструменты\nподключённых MCP-серверов. Мо",
+          "matches_gold": false
+        },
+        {
+          "rank": 4,
+          "score": 0.1639,
+          "chunk_id": "structural-0082",
+          "source": "documents/20-readme.md",
+          "title": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
+          "section": "Планировщик фоновых задач",
+          "matched_terms": [
+            "запусков",
+            "планировщика"
+          ],
+          "preview": "1. Откройте `cargo run -- tui` и нажмите `4`.\n2. В списке задач выберите существующую или нажмите `a`, чтобы добавить новую.\n3. В поле «Текст задачи» введите запрос, например\n   `собирай новости по экономике в мире`.\n4. В поле «Интервал (мин)» укажите период; ",
+          "matches_gold": false
+        },
+        {
+          "rank": 5,
+          "score": 0.162,
+          "chunk_id": "structural-0084",
+          "source": "documents/20-readme.md",
+          "title": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
+          "section": "Планировщик фоновых задач",
+          "matched_terms": [
+            "сохраняются",
+            "результаты",
+            "планировщика"
+          ],
+          "preview": "После сохранения приложение сразу читает файл обратно через\n`results_read` и показывает его в панели «Последний файл (MCP results)».\nКлавиша `l` перечитывает последний файл выбранной задачи через MCP, например\nесли он был изменён снаружи. Инструменты `results_",
+          "matches_gold": false
+        }
+      ],
+      "rag": {
+        "answer": "В предоставленных источниках нет ответа на вопрос о переменной окружения, задающей каталог результатов.\n\nЧто известно из источников:\n- Файлы результатов сохраняет и читает не TUI, а локальный MCP-сервер `results-mcp` [3].\n- После сохранения приложение читает файл обратно через `results_read` и показывает в панели «Последний файл (MCP results)»; инструменты `results_read` и `results_list` доступны и модели [5].\n- Настройки планировщика живут в памяти TUI; между запусками сохраняется только `mcp-servers.json` [1].\n\nИмя переменной окружения для каталога результатов в источниках не указано.",
+        "latency_ms": 1100,
+        "usage": {
+          "completion_tokens": 165,
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 1497,
+          "prompt_tokens": 1497,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 1662
+        },
+        "error": null
+      },
+      "no_rag": {
+        "answer": "Не знаю — в общем виде это зависит от конкретного планировщика (cron, systemd timers, Airflow, Celery beat и т.д.), и я не могу назвать конкретный каталог или переменную окружения без риска выдумать. Уточните, о каком планировщике речь.",
+        "latency_ms": 1022,
+        "usage": {
+          "completion_tokens": 74,
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 112,
+          "prompt_tokens": 112,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 186
+        },
+        "error": null
+      },
+      "rag_correct": false,
+      "no_rag_correct": false,
+      "error_kind": "retrieval_miss",
+      "missing_terms": [
+        "scheduler-results",
+        "LAB18_SCHEDULER_DIR"
+      ]
+    },
+    {
+      "id": "q03",
+      "question": "Какие инструменты предоставляет MCP-сервер results?",
+      "expected": "results_save, results_read и results_list.",
+      "expected_source": "documents/20-readme.md",
+      "gold_terms": [
+        "results_save",
+        "results_read",
+        "results_list"
+      ],
+      "expected_terms": [
+        "results_save",
+        "results_read",
+        "results_list"
+      ],
+      "retrieval_hit": false,
+      "retrieval_rank": null,
+      "retrieved": [
+        {
+          "rank": 1,
+          "score": 0.2143,
+          "chunk_id": "structural-0030",
+          "source": "documents/17-news-mcp.md",
+          "title": "День 17 — локальный NewsAPI MCP-сервер",
+          "section": "6. Проверка",
+          "matched_terms": [
+            "mcp",
+            "сервер",
+            "results"
+          ],
+          "preview": "```sh\ncargo run -- news-mcp\n# клиент TUI: вкладка 3 MCP → news → Enter\n```\n\nФактический живой прогон двух серверов и локального `calculate`:\n[`results/day17-news-live.md`](results/day17-news-live.md).",
+          "matches_gold": false
+        },
+        {
+          "rank": 2,
+          "score": 0.2141,
+          "chunk_id": "structural-0071",
+          "source": "documents/20-readme.md",
+          "title": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
+          "section": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
+          "matched_terms": [
+            "инструменты",
+            "mcp",
+            "сервер",
+            "results"
+          ],
+          "preview": "Проект вырос из Дня 19: теперь агент работает не с одним MCP-сервером, а с\n**тремя соединениями одновременно**. Инструменты GitHub MCP, локального\nNewsAPI MCP и локального Results MCP собираются в один каталог, а вызов\nмаршрутизируется в то соединение, которое",
+          "matches_gold": false
+        },
+        {
+          "rank": 3,
+          "score": 0.1857,
+          "chunk_id": "structural-0004",
+          "source": "documents/16-mcp.md",
+          "title": "День 16 — MCP-клиент и смешанный набор инструментов",
+          "section": "3. Единый каталог инструментов",
+          "matched_terms": [
+            "инструменты",
+            "mcp",
+            "сервер"
+          ],
+          "preview": "`ToolCatalog` объединяет:\n\n- локальные инструменты Дня 6: `calculate`, `get_current_time`,\n  `convert_currency`;\n- `McpClient::schemas()` — 26 схем GitHub MCP.\n\nИтого **29 функций** в `ChatRequest.tools`. При совпадении имён локальный\nинструмент имеет приорите",
+          "matches_gold": false
+        },
+        {
+          "rank": 4,
+          "score": 0.1854,
+          "chunk_id": "structural-0032",
+          "source": "documents/18-scheduler.md",
+          "title": "День 18 — планировщик фоновых задач",
+          "section": "День 18 — планировщик фоновых задач",
+          "matched_terms": [
+            "инструменты",
+            "mcp",
+            "сервер",
+            "results"
+          ],
+          "preview": "Планировщик — надстройка над агентом Дня 17. Он не меняет формат запроса к\nмодели и не заводит второй каталог инструментов: каждый запуск вызывает тот же\n`Agent::run`, поэтому модель видит локальные инструменты Дня 6 и инструменты\nподключённых MCP-серверов. Мо",
+          "matches_gold": false
+        },
+        {
+          "rank": 5,
+          "score": 0.185,
+          "chunk_id": "structural-0130",
+          "source": "documents/agent.rs",
+          "title": "Агент из Дня 6: цикл «запрос → tool_calls → результаты → запрос».",
+          "section": "fn system_prompt(catalog: &ToolCatalog) -> String",
+          "matched_terms": [
+            "инструменты",
+            "mcp",
+            "сервер"
+          ],
+          "preview": "9. Если нужного MCP-сервера нет в списке подключённых, или инструмент вернул \\\n         ошибку/пустой ответ, прямо сообщи пользователю, какой сервер или инструмент \\\n         недоступен. Не подменяй отсутствующие данные выдуманными и не считай пустой \\\n       ",
+          "matches_gold": false
+        }
+      ],
+      "rag": {
+        "answer": "В предоставленных источниках нет перечня инструментов MCP-сервера `results`. Упоминается только, что файлы результатов сохраняет и читает локальный MCP-сервер `results-mcp` [4], а его инструменты вместе с GitHub MCP и NewsAPI MCP собираются в единый каталог [2]. Конкретные имена инструментов `results` не указаны — ответить на вопрос по этим источникам нельзя.",
+        "latency_ms": 970,
+        "usage": {
+          "completion_tokens": 100,
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 1276,
+          "prompt_tokens": 1276,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 1376
+        },
+        "error": null
+      },
+      "no_rag": {
+        "answer": "Не знаю. У меня нет информации о конкретном MCP-сервере с названием «results» и его инструментах — я не могу подтвердить его состав, не выдумывая названия.",
+        "latency_ms": 759,
+        "usage": {
+          "completion_tokens": 46,
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 100,
+          "prompt_tokens": 100,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 146
+        },
+        "error": null
+      },
+      "rag_correct": false,
+      "no_rag_correct": false,
+      "error_kind": "retrieval_miss",
+      "missing_terms": [
+        "results_save",
+        "results_read",
+        "results_list"
+      ]
+    },
+    {
+      "id": "q04",
+      "question": "Из каких трёх шагов состоит пайплайн Дня 19 и какие инструменты он вызывает?",
+      "expected": "news_search → news_summarize × N → results_save.",
+      "expected_source": "documents/19-pipeline.md",
+      "gold_terms": [
+        "news_search",
+        "news_summarize",
+        "results_save"
+      ],
+      "expected_terms": [
+        "news_search",
+        "news_summarize",
+        "results_save"
+      ],
+      "retrieval_hit": true,
+      "retrieval_rank": 1,
+      "retrieved": [
+        {
+          "rank": 1,
+          "score": 0.206,
+          "chunk_id": "structural-0047",
+          "source": "documents/19-pipeline.md",
+          "title": "День 19 — пайплайн из MCP-инструментов через LLM",
+          "section": "День 19 — пайплайн из MCP-инструментов через LLM",
+          "matched_terms": [
+            "трёх",
+            "шагов",
+            "пайплайн",
+            "инструменты"
+          ],
+          "preview": "> В Дне 20 пайплайн расширен до пяти шагов и двух параллельных веток.\n> Актуальное описание — [`20-orchestration.md`](20-orchestration.md).\n\nПайплайн — автоматическая цепочка из трёх шагов. Каждый шаг выполняет **тот\nже `Agent`, что и чат**: модель DeepSeek по",
+          "matches_gold": true
+        },
+        {
+          "rank": 2,
+          "score": 0.2022,
+          "chunk_id": "structural-0086",
+          "source": "documents/20-readme.md",
+          "title": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
+          "section": "Пайплайн оркестрации",
+          "matched_terms": [
+            "шагов",
+            "пайплайн",
+            "инструменты"
+          ],
+          "preview": "Вкладка `5 Пайплайн` выполняет длинный флоу из пяти шагов и двух\nпараллельных веток. Каждый шаг — отдельный ход того же `Agent`, что и чат:\nLLM получает системный промпт и инструкцию вызвать конкретный MCP-инструмент\nс подготовленными аргументами. Модель сама ",
+          "matches_gold": false
+        },
+        {
+          "rank": 3,
+          "score": 0.1875,
+          "chunk_id": "structural-0092",
+          "source": "documents/20-readme.md",
+          "title": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
+          "section": "Пайплайн во вкладке `2 API`",
+          "matched_terms": [
+            "пайплайн",
+            "инструменты",
+            "вызывает"
+          ],
+          "preview": "Пайплайн вызывает LLM, поэтому в журнал `2 API` попадают только настоящие\nHTTP-запросы к DeepSeek с пометкой `МП`:\n\n- системный промпт, промпт шага и схемы инструментов;\n- ответ модели с `tool_calls`;\n- следующий запрос с `tool`-результатом MCP;\n- финальный от",
+          "matches_gold": false
+        },
+        {
+          "rank": 4,
+          "score": 0.1788,
+          "chunk_id": "structural-0057",
+          "source": "documents/19-pipeline.md",
+          "title": "День 19 — пайплайн из MCP-инструментов через LLM",
+          "section": "Проверка",
+          "matched_terms": [
+            "шагов",
+            "пайплайн",
+            "инструменты",
+            "вызывает"
+          ],
+          "preview": "Unit-тесты пайплайна (`src/pipeline.rs`) проверяют:\n\n- успешные три хода LLM с ожидаемыми промптами `news_search →\n  news_summarize ×2 → results_save`;\n- передачу саммари в `content` файла;\n- пустой поиск: четыре окна, шаги 2–3 остаются `Pending`;\n- ошибку сам",
+          "matches_gold": true
+        },
+        {
+          "rank": 5,
+          "score": 0.165,
+          "chunk_id": "structural-0025",
+          "source": "documents/17-news-mcp.md",
+          "title": "День 17 — локальный NewsAPI MCP-сервер",
+          "section": "3. Инструменты",
+          "matched_terms": [
+            "пайплайн",
+            "дня",
+            "инструменты",
+            "вызывает"
+          ],
+          "preview": "| Инструмент | NewsAPI endpoint | Параметры |\n|---|---|---|\n| `news_search` | `/v2/everything` | `query` (обязателен), `language`, `sort_by`, `from`, `to`, `page_size`, `page` |\n| `news_top_headlines` | `/v2/top-headlines` | `country`, `category`, `query`, `pa",
+          "matches_gold": false
+        }
+      ],
+      "rag": {
+        "answer": "Пайплайн Дня 19 состоит из трёх шагов [1]:\n\n1. **шаг 1:** LLM → `news_search` → статьи\n2. **шаг 2:** LLM → `news_summarize` × N → саммари\n3. **шаг 3:** LLM → `results_save` → один Markdown-файл\n\nКаждый шаг выполняет тот же `Agent`, что и чат: модель DeepSeek формирует `tool_call`, MCP выполняет инструмент, результат возвращается как `tool`-сообщение [1]. Если шаг даёт пусто/ошибку/нет `tool_call`, следующий шаг не запускается [1].\n\nУточнение по источникам: [1] описывает именно День 19 (три шага). Источники [2] и [3] относятся к Дню 20, где пайплайн расширен до пяти шагов и двух параллельных веток [1][2] — это не противоречие, а разные дни.",
+        "latency_ms": 1294,
+        "usage": {
+          "completion_tokens": 233,
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 1699,
+          "prompt_tokens": 1699,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 1932
+        },
+        "error": null
+      },
+      "no_rag": {
+        "answer": "Не знаю — у меня нет доступа к материалам «Дня 19», поэтому назвать его три шага и вызываемые инструменты я не могу.",
+        "latency_ms": 996,
+        "usage": {
+          "completion_tokens": 34,
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 110,
+          "prompt_tokens": 110,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 144
+        },
+        "error": null
+      },
+      "rag_correct": true,
+      "no_rag_correct": false,
+      "error_kind": "ok",
+      "missing_terms": []
+    },
+    {
+      "id": "q05",
+      "question": "Как в Дне 20 называются два одинаковых инструмента fixture_echo на разных MCP-серверах после маршрутизации?",
+      "expected": "Первый сохраняет короткое имя fixture_echo, второй получает beta__fixture_echo.",
+      "expected_source": "documents/20-orchestration.md",
+      "gold_terms": [
+        "beta__fixture_echo",
+        "fixture_echo"
+      ],
+      "expected_terms": [
+        "fixture_echo",
+        "beta__fixture_echo"
+      ],
+      "retrieval_hit": true,
+      "retrieval_rank": 1,
+      "retrieved": [
+        {
+          "rank": 1,
+          "score": 0.2283,
+          "chunk_id": "structural-0061",
+          "source": "documents/20-orchestration.md",
+          "title": "День 20 — оркестрация MCP: несколько серверов, маршрутизация и отказоустойчивость",
+          "section": "Единый список и маршрутизация",
+          "matched_terms": [
+            "одинаковых",
+            "инструмента",
+            "fixture_echo",
+            "mcp",
+            "серверах",
+            "маршрутизации"
+          ],
+          "preview": "`ToolCatalog::with_clients` делает три вещи:\n\n1. Собирает схемы локальных инструментов Дня 6 и всех подключённых серверов в\n   один `Vec<ToolSchema>` — он уходит в `ChatRequest.tools`.\n2. Строит `HashMap<exposed_name, McpRoute { client_index, label, original }",
+          "matches_gold": true
+        },
+        {
+          "rank": 2,
+          "score": 0.2092,
+          "chunk_id": "structural-0071",
+          "source": "documents/20-readme.md",
+          "title": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
+          "section": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
+          "matched_terms": [
+            "два",
+            "одинаковых",
+            "инструмента",
+            "mcp",
+            "серверах",
+            "маршрутизации"
+          ],
+          "preview": "Проект вырос из Дня 19: теперь агент работает не с одним MCP-сервером, а с\n**тремя соединениями одновременно**. Инструменты GitHub MCP, локального\nNewsAPI MCP и локального Results MCP собираются в один каталог, а вызов\nмаршрутизируется в то соединение, которое",
+          "matches_gold": false
+        },
+        {
+          "rank": 3,
+          "score": 0.1961,
+          "chunk_id": "structural-0099",
+          "source": "documents/20-readme.md",
+          "title": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
+          "section": "Что происходит под капотом",
+          "matched_terms": [
+            "инструмента",
+            "fixture_echo",
+            "mcp",
+            "серверах"
+          ],
+          "preview": "- `src/scheduler.rs` — состояние планировщика, проверка интервала, фоновый\n  таймер на стороне TUI, имя и Markdown-документ результата. Файлы не трогает:\n  запись и чтение идут через `results-mcp`.\n- `src/tui.rs` — пять вкладок, API-журнал с телом запроса, мен",
+          "matches_gold": false
+        },
+        {
+          "rank": 4,
+          "score": 0.1913,
+          "chunk_id": "structural-0130",
+          "source": "documents/agent.rs",
+          "title": "Агент из Дня 6: цикл «запрос → tool_calls → результаты → запрос».",
+          "section": "fn system_prompt(catalog: &ToolCatalog) -> String",
+          "matched_terms": [
+            "два",
+            "одинаковых",
+            "инструмента",
+            "mcp",
+            "серверах"
+          ],
+          "preview": "9. Если нужного MCP-сервера нет в списке подключённых, или инструмент вернул \\\n         ошибку/пустой ответ, прямо сообщи пользователю, какой сервер или инструмент \\\n         недоступен. Не подменяй отсутствующие данные выдуманными и не считай пустой \\\n       ",
+          "matches_gold": false
+        },
+        {
+          "rank": 5,
+          "score": 0.1756,
+          "chunk_id": "structural-0069",
+          "source": "documents/20-orchestration.md",
+          "title": "День 20 — оркестрация MCP: несколько серверов, маршрутизация и отказоустойчивость",
+          "section": "Тесты",
+          "matched_terms": [
+            "два",
+            "одинаковых",
+            "инструмента",
+            "fixture_echo",
+            "mcp",
+            "серверах",
+            "маршрутизации"
+          ],
+          "preview": "- `tests/orchestration.rs` — два fixture-сервера с одинаковыми именами,\n  проверка квалификаторов и маршрутизации; недоступный сервер не скрывает\n  остальные; агент получает tool-ошибку и сообщает о недоступности.\n- `tests/pipeline_mcp.rs` — три настоящих stdi",
+          "matches_gold": false
+        }
+      ],
+      "rag": {
+        "answer": "После маршрутизации два одинаковых `fixture_echo` называются так: первый (локальный инструмент или первый сервер) сохраняет короткое имя `fixture_echo`, а каждый следующий получает квалификатор `<метка>__<имя>` — например, `beta__fixture_echo` [1]. Общее правило — `<сервер>__<инструмент>` [2][4].\n\nИсточники не противоречат друг другу.",
+        "latency_ms": 1043,
+        "usage": {
+          "completion_tokens": 103,
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 1713,
+          "prompt_tokens": 1713,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 1816
+        },
+        "error": null
+      },
+      "no_rag": {
+        "answer": "Не знаю. В моих знаниях нет сведений о «Дне 20» и о том, как там называются два одинаковых инструмента `fixture_echo` на разных MCP-серверах после маршрутизации.",
+        "latency_ms": 857,
+        "usage": {
+          "completion_tokens": 54,
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 118,
+          "prompt_tokens": 118,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 172
+        },
+        "error": null
+      },
+      "rag_correct": true,
+      "no_rag_correct": false,
+      "error_kind": "ok",
+      "missing_terms": []
+    },
+    {
+      "id": "q06",
+      "question": "Какой Rust SDK и какой feature используются для MCP-клиента со stdio-транспортом?",
+      "expected": "rmcp 3.11 с feature transport-child-process.",
+      "expected_source": "documents/16-mcp.md",
+      "gold_terms": [
+        "rmcp",
+        "transport-child-process"
+      ],
+      "expected_terms": [
+        "rmcp",
+        "transport-child-process"
+      ],
+      "retrieval_hit": false,
+      "retrieval_rank": null,
+      "retrieved": [
+        {
+          "rank": 1,
+          "score": 0.1785,
+          "chunk_id": "structural-0137",
+          "source": "documents/llm.rs",
+          "title": "OpenAI-совместимые DTO и блокирующий HTTP-клиент Chat Completions.",
+          "section": "#[derive(Debug, Clone)]",
+          "matched_terms": [
+            "клиента"
+          ],
+          "preview": "#[derive(Debug, Clone)]\npub struct ChatRequest {\n    pub model: String,\n    pub messages: Vec<ChatMessage>,\n    pub temperature: f32,\n    pub max_tokens: Option<u32>,\n    pub tools: Vec<ToolSchema>,\n}",
+          "matches_gold": false
+        },
+        {
+          "rank": 2,
+          "score": 0.1524,
+          "chunk_id": "structural-0153",
+          "source": "documents/mcp.rs",
+          "title": "MCP-клиент поверх официального Rust SDK `rmcp`.",
+          "section": "#[derive(Debug, Clone, PartialEq, Eq)]",
+          "matched_terms": [
+            "rust",
+            "sdk",
+            "mcp",
+            "клиента"
+          ],
+          "preview": "#[derive(Debug, Clone, PartialEq, Eq)]\npub struct McpConfig {\n    pub label: String,\n    pub command: String,\n    pub args: Vec<String>,\n    pub env: Vec<(String, String)>,\n    pub cwd: Option<PathBuf>,\n}",
+          "matches_gold": false
+        },
+        {
+          "rank": 3,
+          "score": 0.133,
+          "chunk_id": "structural-0188",
+          "source": "documents/tools.rs",
+          "title": "Локальные инструменты из Дня 6: калькулятор, время и конвертер валют.",
+          "section": "module header",
+          "matched_terms": [
+            "mcp"
+          ],
+          "preview": "//! Локальные инструменты из Дня 6: калькулятор, время и конвертер валют.\n//! Их схемы уходят в модель вместе со схемами GitHub MCP.\n\nuse std::collections::HashMap;\nuse std::sync::Arc;\n\nuse chrono::{Datelike, Local, Timelike, Utc};\nuse chrono_tz::Tz;\nuse serde",
+          "matches_gold": false
+        },
+        {
+          "rank": 4,
+          "score": 0.1247,
+          "chunk_id": "structural-0129",
+          "source": "documents/agent.rs",
+          "title": "Агент из Дня 6: цикл «запрос → tool_calls → результаты → запрос».",
+          "section": "fn system_prompt(catalog: &ToolCatalog) -> String",
+          "matched_terms": [
+            "используются",
+            "mcp"
+          ],
+          "preview": "в одной задаче, пока не соберёшь всё нужное. Длинный флоу выполняй по шагам: \\\n         сначала найди репозитории, затем для каждого запроси issue; новости ищи и \\\n         суммируй отдельно.\\n\\\n         4. Для новостей по умолчанию используй русский язык (lan",
+          "matches_gold": false
+        },
+        {
+          "rank": 5,
+          "score": 0.123,
+          "chunk_id": "structural-0157",
+          "source": "documents/mcp.rs",
+          "title": "MCP-клиент поверх официального Rust SDK `rmcp`.",
+          "section": "#[derive(Debug, Clone, Serialize, Deserialize)]",
+          "matched_terms": [
+            "rust",
+            "sdk",
+            "mcp",
+            "клиента"
+          ],
+          "preview": "#[derive(Debug, Clone, Serialize, Deserialize)]\npub struct McpServerInfo {\n    pub name: String,\n    pub version: String,\n    pub protocol: String,\n    pub instructions: Option<String>,\n}",
+          "matches_gold": false
+        }
+      ],
+      "rag": {
+        "answer": "В источниках указан официальный Rust SDK `rmcp` для MCP-клиента [2], но **feature для stdio-транспорта в предоставленных фрагментах не указана**. Ответить на эту часть вопроса по источникам нельзя.",
+        "latency_ms": 988,
+        "usage": {
+          "completion_tokens": 56,
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 1062,
+          "prompt_tokens": 1062,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 1118
+        },
+        "error": null
+      },
+      "no_rag": {
+        "answer": "Не знаю. Я не уверен, какой именно Rust SDK и какая feature применяются для MCP-клиента со stdio-транспортом, и не хочу выдумывать названия крейтов и фич.",
+        "latency_ms": 1079,
+        "usage": {
+          "completion_tokens": 52,
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 111,
+          "prompt_tokens": 111,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 163
+        },
+        "error": null
+      },
+      "rag_correct": false,
+      "no_rag_correct": false,
+      "error_kind": "retrieval_miss",
+      "missing_terms": [
+        "transport-child-process"
+      ]
+    },
+    {
+      "id": "q07",
+      "question": "Какие три локальных инструмента Дня 6 входят в единый каталог?",
+      "expected": "calculate, get_current_time и convert_currency.",
+      "expected_source": "documents/16-mcp.md",
+      "gold_terms": [
+        "calculate",
+        "get_current_time",
+        "convert_currency"
+      ],
+      "expected_terms": [
+        "calculate",
+        "get_current_time",
+        "convert_currency"
+      ],
+      "retrieval_hit": true,
+      "retrieval_rank": 2,
+      "retrieved": [
+        {
+          "rank": 1,
+          "score": 0.3063,
+          "chunk_id": "structural-0005",
+          "source": "documents/16-mcp.md",
+          "title": "День 16 — MCP-клиент и смешанный набор инструментов",
+          "section": "3. Единый каталог инструментов",
+          "matched_terms": [
+            "инструмента",
+            "единый",
+            "каталог"
+          ],
+          "preview": "Ошибка инструмента не прерывает диалог: она сериализуется в `tool`-сообщение,\nи модель может исправить аргументы или объяснить проблему.",
+          "matches_gold": false
+        },
+        {
+          "rank": 2,
+          "score": 0.2797,
+          "chunk_id": "structural-0004",
+          "source": "documents/16-mcp.md",
+          "title": "День 16 — MCP-клиент и смешанный набор инструментов",
+          "section": "3. Единый каталог инструментов",
+          "matched_terms": [
+            "локальных",
+            "инструмента",
+            "дня",
+            "единый",
+            "каталог"
+          ],
+          "preview": "`ToolCatalog` объединяет:\n\n- локальные инструменты Дня 6: `calculate`, `get_current_time`,\n  `convert_currency`;\n- `McpClient::schemas()` — 26 схем GitHub MCP.\n\nИтого **29 функций** в `ChatRequest.tools`. При совпадении имён локальный\nинструмент имеет приорите",
+          "matches_gold": true
+        },
+        {
+          "rank": 3,
+          "score": 0.1716,
+          "chunk_id": "structural-0001",
+          "source": "documents/16-mcp.md",
+          "title": "День 16 — MCP-клиент и смешанный набор инструментов",
+          "section": "1. Задача",
+          "matched_terms": [
+            "локальных",
+            "инструмента",
+            "дня"
+          ],
+          "preview": "1. Установить MCP SDK/клиент и подключиться к готовому MCP-серверу.\n2. Получить от сервера список инструментов.\n3. Передать схемы инструментов в запрос к модели вместе с локальными\n   инструментами Дня 6.\n4. Дать модели выбрать инструмент и аргументы; вызвать ",
+          "matches_gold": false
+        },
+        {
+          "rank": 4,
+          "score": 0.1669,
+          "chunk_id": "structural-0039",
+          "source": "documents/18-scheduler.md",
+          "title": "День 18 — планировщик фоновых задач",
+          "section": "Состояние",
+          "matched_terms": [],
+          "preview": "`SchedulerState` хранит `jobs: Vec<SchedulerJob>` и выбранную задачу. Каждый\n`SchedulerJob` содержит:\n\n- `id` — стабильный номер задачи (попадает в имя файла);\n- `task`, `interval_minutes` — текст и интервал;\n- `running` — работает ли таймер этой задачи;\n- `it",
+          "matches_gold": false
+        },
+        {
+          "rank": 5,
+          "score": 0.1559,
+          "chunk_id": "structural-0109",
+          "source": "documents/20-readme.md",
+          "title": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
+          "section": "Проверка",
+          "matched_terms": [
+            "локальных",
+            "инструмента"
+          ],
+          "preview": "- 107 unit-тестов и 12 интеграционных тестов без внешней сети; 2 живых теста\n  (`news_mcp::tests::live_news_search` и `tests/pipeline_live.rs`) помечены\n  `#[ignore]`;\n- тесты пайплайна: успешные две параллельные ветки и общий файл, промпты с\n  точными аргумен",
+          "matches_gold": false
+        }
+      ],
+      "rag": {
+        "answer": "Три локальных инструмента Дня 6 в едином каталоге: `calculate`, `get_current_time`, `convert_currency` [2].",
+        "latency_ms": 816,
+        "usage": {
+          "completion_tokens": 33,
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 1558,
+          "prompt_tokens": 1558,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 1591
+        },
+        "error": null
+      },
+      "no_rag": {
+        "answer": "Не знаю — в моих знаниях нет контекста про «День 6» и его локальные инструменты, так что назвать три из них я не могу.",
+        "latency_ms": 819,
+        "usage": {
+          "completion_tokens": 38,
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 107,
+          "prompt_tokens": 107,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 145
+        },
+        "error": null
+      },
+      "rag_correct": true,
+      "no_rag_correct": false,
+      "error_kind": "ok",
+      "missing_terms": []
+    },
+    {
+      "id": "q08",
+      "question": "Какой размер окна и перекрытия используется в фиксированной стратегии нарезки?",
+      "expected": "Окно 1200 символов, перекрытие 150 символов.",
+      "expected_source": "documents/rag-handbook.pdf",
+      "gold_terms": [
+        "1200",
+        "150"
+      ],
+      "expected_terms": [
+        "1200",
+        "150"
+      ],
+      "retrieval_hit": true,
+      "retrieval_rank": 3,
+      "retrieved": [
+        {
+          "rank": 1,
+          "score": 0.1827,
+          "chunk_id": "structural-0177",
+          "source": "documents/rag-handbook.pdf",
+          "title": "Векторный поиск и RAG",
+          "section": "Векторный поиск и RAG",
+          "matched_terms": [
+            "размер",
+            "фиксированной",
+            "стратегии",
+            "нарезки"
+          ],
+          "preview": "Структурная стратегия уважает разметку. Markdown режется по заголовкам, исходный код — по\ntop-level элементам: функциям, структурам, impl-блокам. Если раздел больше лимита, он делится\nпо абзацам или строкам, а к каждому фрагменту добавляется хлебная крошка заг",
+          "matches_gold": false
+        },
+        {
+          "rank": 2,
+          "score": 0.1818,
+          "chunk_id": "structural-0178",
+          "source": "documents/rag-handbook.pdf",
+          "title": "Векторный поиск и RAG",
+          "section": "Векторный поиск и RAG",
+          "matched_terms": [
+            "размер",
+            "стратегии",
+            "нарезки"
+          ],
+          "preview": "Таблицы и списки             Рвутся               Сохраняются целиком\n\nСложность                    Низкая               Средняя\n\nСтруктурная нарезка не всегда лучше. Очень короткие разделы дают много мелких чанков, а\nметаданные и префиксы увеличивают размер и",
+          "matches_gold": false
+        },
+        {
+          "rank": 3,
+          "score": 0.1728,
+          "chunk_id": "structural-0176",
+          "source": "documents/rag-handbook.pdf",
+          "title": "Векторный поиск и RAG",
+          "section": "Векторный поиск и RAG",
+          "matched_terms": [
+            "размер",
+            "перекрытия",
+            "фиксированной",
+            "стратегии",
+            "нарезки"
+          ],
+          "preview": "3. Стратегии нарезки\n\nКачество поиска определяется не только эмбеддингом, но и тем, как документ порезан. Слишком\nкрупный фрагмент размывает тему и не помещается в контекст. Слишком мелкий теряет смысл:\nзаголовок остаётся в одном чанке, а объяснение — в другом",
+          "matches_gold": true
+        },
+        {
+          "rank": 4,
+          "score": 0.1475,
+          "chunk_id": "structural-0183",
+          "source": "documents/rag-handbook.pdf",
+          "title": "Векторный поиск и RAG",
+          "section": "Векторный поиск и RAG",
+          "matched_terms": [
+            "фиксированной",
+            "нарезки"
+          ],
+          "preview": "Фиксированная нарезка на 1200 символов на корпусе из 90 страниц обычно даёт более высокую\nдолю разрывов. Структурная нарезка даёт меньше разрывов, но может создать больше очень\nмаленьких чанков. Если маленькие чанки снабжены заголовком, они остаются полезными;",
+          "matches_gold": true
+        },
+        {
+          "rank": 5,
+          "score": 0.1464,
+          "chunk_id": "structural-0172",
+          "source": "documents/rag-handbook.pdf",
+          "title": "Векторный поиск и RAG",
+          "section": "Векторный поиск и RAG",
+          "matched_terms": [
+            "размер",
+            "фиксированной",
+            "нарезки"
+          ],
+          "preview": "1. Загрузка. README, статьи, исходный код и PDF приводятся к plain text. Для PDF нужен\n      извлекатель текста, для кода — сохранение отступов и сигнатур.\n    2. Нарезка. Документ делится на фрагменты (chunks), которые достаточно малы для\n      эмбеддинга, но",
+          "matches_gold": false
+        }
+      ],
+      "rag": {
+        "answer": "В фиксированной стратегии нарезки используется **size = 1200 символов** и **overlap = 150 символов** [3]. Пример разбиения: `chunk[0] = text[0 .. 1200]`, `chunk[1] = text[1050 .. 2250]`, `chunk[2] = text[2100 .. 3300]` [3].",
+        "latency_ms": 958,
+        "usage": {
+          "completion_tokens": 90,
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 1414,
+          "prompt_tokens": 1414,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 1504
+        },
+        "error": null
+      },
+      "no_rag": {
+        "answer": "Не знаю — в моих знаниях нет привязки «фиксированной стратегии нарезки» к конкретным значениям размера окна и перекрытия. Уточните контекст (библиотека/фреймворк или документ), иначе назвать числа я не могу.",
+        "latency_ms": 918,
+        "usage": {
+          "completion_tokens": 69,
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 107,
+          "prompt_tokens": 107,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 176
+        },
+        "error": null
+      },
+      "rag_correct": true,
+      "no_rag_correct": false,
+      "error_kind": "ok",
+      "missing_terms": []
+    },
+    {
+      "id": "q09",
+      "question": "Какую формулу IDF использует hashed TF-IDF в руководстве по RAG?",
+      "expected": "idf(t) = ln((N + 1) / (df(t) + 1)) + 1.",
+      "expected_source": "documents/rag-handbook.pdf",
+      "gold_terms": [
+        "idf",
+        "ln",
+        "df"
+      ],
+      "expected_terms": [
+        "idf",
+        "ln",
+        "df"
+      ],
+      "retrieval_hit": true,
+      "retrieval_rank": 1,
+      "retrieved": [
+        {
+          "rank": 1,
+          "score": 0.2309,
+          "chunk_id": "structural-0174",
+          "source": "documents/rag-handbook.pdf",
+          "title": "Векторный поиск и RAG",
+          "section": "Векторный поиск и RAG",
+          "matched_terms": [
+            "idf",
+            "hashed",
+            "tf",
+            "rag"
+          ],
+          "preview": "Нейросетевые      модели,   такие    как   sentence-transformers,    дают   хорошее   качество   на\nперефразированиях, но требуют загрузки весов и вычислений на CPU или GPU. В офлайн-\nлаборатории удобна детерминированная альтернатива: hashed TF-IDF. Она не пон",
+          "matches_gold": true
+        },
+        {
+          "rank": 2,
+          "score": 0.1468,
+          "chunk_id": "structural-0175",
+          "source": "documents/rag-handbook.pdf",
+          "title": "Векторный поиск и RAG",
+          "section": "Векторный поиск и RAG",
+          "matched_terms": [
+            "формулу",
+            "idf",
+            "tf",
+            "rag"
+          ],
+          "preview": "Сначала текст токенизируется: приводятся к нижнему регистру слова, идентификаторы и числа.\nЗатем считаются частоты терминов. Редкие слова получают больший вес по формуле IDF, а\nчастые — меньший. Чтобы не хранить словарь огромной длины, признак хешируется в одн",
+          "matches_gold": true
+        },
+        {
+          "rank": 3,
+          "score": 0.1251,
+          "chunk_id": "structural-0189",
+          "source": "documents/tools.rs",
+          "title": "Локальные инструменты из Дня 6: калькулятор, время и конвертер валют.",
+          "section": "type Handler = Arc<dyn Fn(&Value) -> Result<Value, String> + Send + Sync>",
+          "matched_terms": [],
+          "preview": "type Handler = Arc<dyn Fn(&Value) -> Result<Value, String> + Send + Sync>;",
+          "matches_gold": false
+        },
+        {
+          "rank": 4,
+          "score": 0.1109,
+          "chunk_id": "structural-0073",
+          "source": "documents/20-readme.md",
+          "title": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
+          "section": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
+          "matched_terms": [],
+          "preview": "Каждый шаг выполняет **тот же `Agent`, что и чат**: модель получает промпт с\nаргументами, сама вызывает MCP-инструмент, а результат возвращается модели\nкак `tool`-сообщение. Поэтому во вкладке `2 API` видны настоящие HTTP-запросы\nк DeepSeek с `tool_calls` и `t",
+          "matches_gold": false
+        },
+        {
+          "rank": 5,
+          "score": 0.11,
+          "chunk_id": "structural-0005",
+          "source": "documents/16-mcp.md",
+          "title": "День 16 — MCP-клиент и смешанный набор инструментов",
+          "section": "3. Единый каталог инструментов",
+          "matched_terms": [],
+          "preview": "Ошибка инструмента не прерывает диалог: она сериализуется в `tool`-сообщение,\nи модель может исправить аргументы или объяснить проблему.",
+          "matches_gold": false
+        }
+      ],
+      "rag": {
+        "answer": "В руководстве по RAG hashed TF-IDF использует формулу:\n\n`idf(t) = ln((N + 1) / (df(t) + 1)) + 1` [2]\n\nгде `N` — общее число документов, `df(t)` — число документов, содержащих термин `t`. Вес термина считается как `w(t, d) = tf(t, d) * idf(t)`, а `tf(t, d) = count(t, d) / |d|` [2].",
+        "latency_ms": 1100,
+        "usage": {
+          "completion_tokens": 117,
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 1167,
+          "prompt_tokens": 1167,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 1284
+        },
+        "error": null
+      },
+      "no_rag": {
+        "answer": "Не знаю. В общем случае hashed TF-IDF (HashingVectorizer + TfidfTransformer) использует стандартную сглаженную IDF: `idf(t) = ln((1 + n) / (1 + df(t))) + 1`, но какую именно формулу приводит конкретное руководство по RAG — мне неизвестно.",
+        "latency_ms": 1020,
+        "usage": {
+          "completion_tokens": 79,
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 106,
+          "prompt_tokens": 106,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 185
+        },
+        "error": null
+      },
+      "rag_correct": true,
+      "no_rag_correct": true,
+      "error_kind": "ok",
+      "missing_terms": []
+    },
+    {
+      "id": "q10",
+      "question": "Каким файлом и какой переменной окружения настраивается список MCP-серверов в Дне 17?",
+      "expected": "Файлом mcp-servers.json; путь переопределяется LAB17_MCP_CONFIG.",
+      "expected_source": "documents/17-mcp-manager.md",
+      "gold_terms": [
+        "LAB17_MCP_CONFIG",
+        "mcp-servers.json"
+      ],
+      "expected_terms": [
+        "LAB17_MCP_CONFIG",
+        "mcp-servers.json"
+      ],
+      "retrieval_hit": false,
+      "retrieval_rank": null,
+      "retrieved": [
+        {
+          "rank": 1,
+          "score": 0.208,
+          "chunk_id": "structural-0019",
+          "source": "documents/17-mcp-manager.md",
+          "title": "День 17 — вкладка «MCP»: просмотр и подключение серверов",
+          "section": "4. Вкладка «3 MCP»",
+          "matched_terms": [
+            "окружения",
+            "mcp",
+            "серверов"
+          ],
+          "preview": "Фокус переключается по `Tab`: на списке `↑↓` выбирают сервер, на панели\nинструментов или конфига — прокручивают её. `PgUp/PgDn` из списка тоже\nпрокручивают инструменты, чтобы длинный `tools/list` не требовал лишних\nпереключений. Колесо мыши прокручивает активн",
+          "matches_gold": false
+        },
+        {
+          "rank": 2,
+          "score": 0.1757,
+          "chunk_id": "structural-0070",
+          "source": "documents/20-orchestration.md",
+          "title": "День 20 — оркестрация MCP: несколько серверов, маршрутизация и отказоустойчивость",
+          "section": "Тесты",
+          "matched_terms": [
+            "mcp",
+            "серверов"
+          ],
+          "preview": "```sh\ncargo fmt --check\ncargo clippy --all-targets -- -D warnings\ncargo build\ncargo test\n```",
+          "matches_gold": false
+        },
+        {
+          "rank": 3,
+          "score": 0.1707,
+          "chunk_id": "structural-0171",
+          "source": "documents/rag-handbook.pdf",
+          "title": "Векторный поиск и RAG",
+          "section": "Векторный поиск и RAG",
+          "matched_terms": [],
+          "preview": "Такой подход называют RAG — Retrieval-Augmented Generation, генерация с дополнением из\nпоиска. Он даёт три практических выигрыша. Во-первых, ответ опирается на актуальные\nдокументы, а не на память модели. Во-вторых, можно показать источники и тем самым\nпровери",
+          "matches_gold": false
+        },
+        {
+          "rank": 4,
+          "score": 0.1701,
+          "chunk_id": "structural-0103",
+          "source": "documents/20-readme.md",
+          "title": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
+          "section": "Настройка",
+          "matched_terms": [
+            "окружения",
+            "mcp",
+            "серверов"
+          ],
+          "preview": "Токены лучше не записывать в файл: сервер наследует окружение процесса,\nпоэтому достаточно экспортировать `GITHUB_PERSONAL_ACCESS_TOKEN`.\nПодключение и отключение сервера в TUI обновляют `auto_connect`, так что\nвыбор сохраняется между запусками.\n\nМожно подключ",
+          "matches_gold": false
+        },
+        {
+          "rank": 5,
+          "score": 0.1655,
+          "chunk_id": "structural-0009",
+          "source": "documents/16-mcp.md",
+          "title": "День 16 — MCP-клиент и смешанный набор инструментов",
+          "section": "7. TUI: вкладки",
+          "matched_terms": [
+            "список",
+            "mcp",
+            "серверов",
+            "дне"
+          ],
+          "preview": "В Дне 16 было две вкладки. День 17 добавил третью:\n[`17-mcp-manager.md`](17-mcp-manager.md).\n\n- `1 Чат` — история сообщений, вызовы инструментов (`→ имя(аргументы)`),\n  результаты (`← имя`), поле ввода.\n- `2 API` — список запросов, сводка, точное тело запроса/",
+          "matches_gold": false
+        }
+      ],
+      "rag": {
+        "answer": "В предоставленных источниках нет ответа на этот вопрос: ни в одном фрагменте не указаны файл и переменная окружения, которыми настраивается список MCP-серверов в Дне 17.\n\n- [1] описывает только поведение вкладки «3 MCP» (навигация, форма добавления), но не конфигурацию списка серверов.\n- [4] относится к Дню 20 и упоминает `LAB16_MCP_COMMAND` / `LAB16_MCP_ARGS` — это не День 17 и не список серверов.\n- [2], [3], [5] к вопросу не относятся.\n\nПрямо скажу: фактов для ответа недостаточно, выдумывать не буду.",
+        "latency_ms": 1439,
+        "usage": {
+          "completion_tokens": 170,
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 1161,
+          "prompt_tokens": 1161,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 1331
+        },
+        "error": null
+      },
+      "no_rag": {
+        "answer": "Не знаю. У меня нет достоверных сведений о том, что такое «День 17» в этом контексте и каким файлом/переменной окружения там настраивается список MCP-серверов.",
+        "latency_ms": 955,
+        "usage": {
+          "completion_tokens": 54,
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 114,
+          "prompt_tokens": 114,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 168
+        },
+        "error": null
+      },
+      "rag_correct": false,
+      "no_rag_correct": false,
+      "error_kind": "retrieval_miss",
+      "missing_terms": [
+        "LAB17_MCP_CONFIG",
+        "mcp-servers.json"
+      ]
+    }
+  ],
+  "summary": {
+    "questions": 10,
+    "retrieval_hits": 6,
+    "retrieval_misses": 4,
+    "generation_misses": 0,
+    "rag_correct": 6,
+    "no_rag_correct": 1,
+    "rag_errors": 0,
+    "no_rag_errors": 0,
+    "avg_retrieval_rank": 1.5,
+    "avg_rag_latency_ms": 1063,
+    "avg_no_rag_latency_ms": 931
+  }
+}

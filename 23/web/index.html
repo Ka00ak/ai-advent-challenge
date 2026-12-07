@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#070b14">
+  <title>Day 23 · Реранкинг и гибридный поиск</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="ambient ambient-a"></div>
+  <div class="ambient ambient-b"></div>
+
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="#overview" data-nav="overview" aria-label="Day 23">
+        <span class="brand-mark">23</span>
+        <span class="brand-text"><strong>Hybrid<br>RAG</strong><small>AI Advent · Day 23</small></span>
+      </a>
+      <nav class="nav" aria-label="Разделы">
+        <button class="nav-item active" data-nav="overview"><span class="nav-icon">◈</span><span>Обзор</span></button>
+        <button class="nav-item" data-nav="questions"><span class="nav-icon">?</span><span>10 вопросов</span></button>
+        <button class="nav-item" data-nav="search"><span class="nav-icon">⌕</span><span>Поиск</span></button>
+        <button class="nav-item" data-nav="benchmark"><span class="nav-icon">⇄</span><span>Сравнение</span></button>
+        <button class="nav-item" data-nav="tests"><span class="nav-icon">✓</span><span>Проверки</span></button>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="mini-status" id="sidebar-status"><span class="dot"></span><span>подключение…</span></div>
+        <div class="sidebar-meta"><span>BM25 · rerank</span><span id="sidebar-version">v0.1.0</span></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="crumbs">
+          <span class="crumbs-dim">AI Advent</span><span class="crumbs-sep">/</span><span>Day 23</span><span class="crumbs-sep">/</span><strong id="crumb-current">Обзор</strong>
+        </div>
+        <div class="topbar-actions">
+          <div class="pill" id="top-docs"><span class="pill-dot"></span><span>— документов</span></div>
+          <div class="pill" id="top-pages">— страниц</div>
+          <div class="pill pill-deepseek" id="top-deepseek"><span class="dot"></span><span>DeepSeek</span></div>
+          <button class="button button-ghost" id="reindex-top" title="Пересобрать оба индекса">↻ Индекс</button>
+        </div>
+      </header>
+
+      <div class="notice" id="global-error" hidden></div>
+
+      <!-- ОБЗОР -->
+      <section class="view active" id="view-overview">
+        <div class="hero">
+          <div class="hero-copy">
+            <div class="eyebrow"><span class="eyebrow-line"></span> День 23 · реранкинг и фильтрация</div>
+            <h1>Меньше мусора,<br><span class="grad">точнее попадание</span></h1>
+            <p class="hero-lead">
+              Векторный поиск дополнен BM25, эвристическим реранкером и порогом отсечения.
+              Четыре стратегии retrieval сравниваются на 10 вопросах и двух индексах:
+              сколько нужных чанков нашли и сколько мусора осталось в контексте.
+            </p>
+            <div class="hero-actions">
+              <button class="button button-primary" data-nav="benchmark">Смотреть сравнение <span>→</span></button>
+              <button class="button button-ghost" data-nav="search">Проверить поиск</button>
+              <button class="button button-ghost" data-nav="questions">10 вопросов</button>
+            </div>
+            <div class="hero-badges">
+              <span class="badge badge-mint">vector + BM25 + rerank</span>
+              <span class="badge">query rewrite</span>
+              <span class="badge">2 индекса</span>
+            </div>
+          </div>
+          <div class="hero-panel">
+            <div class="hero-panel-top"><span class="mono">retrieval pipeline</span><span class="status-chip" id="hero-build-status">—</span></div>
+            <div class="hero-rings">
+              <div class="ring" id="ring-hits">
+                <svg viewBox="0 0 120 120"><circle class="ring-bg" cx="60" cy="60" r="50"></circle><circle class="ring-fg" cx="60" cy="60" r="50"></circle></svg>
+                <div class="ring-label"><strong>—</strong><span>hits</span></div>
+              </div>
+              <div class="ring ring-purple" id="ring-garbage">
+                <svg viewBox="0 0 120 120"><circle class="ring-bg" cx="60" cy="60" r="50"></circle><circle class="ring-fg" cx="60" cy="60" r="50"></circle></svg>
+                <div class="ring-label"><strong>—</strong><span>мусор</span></div>
+              </div>
+            </div>
+            <div class="hero-panel-grid" id="hero-panel-grid"></div>
+          </div>
+        </div>
+
+        <div class="metric-grid" id="overview-metrics"></div>
+
+        <div class="section-head">
+          <div><span class="kicker">Пайплайн</span><h2>Как получается гибридная выдача</h2></div>
+          <span class="muted">top-k до и после фильтрации настраиваются</span>
+        </div>
+        <div class="pipeline" id="pipeline-strip"></div>
+
+        <div class="two-col">
+          <article class="panel">
+            <div class="panel-head"><div><span class="kicker">Варианты</span><h3>Что сравниваем</h3></div></div>
+            <ul class="findings" id="variants-list"></ul>
+          </article>
+          <article class="panel">
+            <div class="panel-head"><div><span class="kicker">Лучший результат</span><h3>Что выиграло</h3></div><button class="link-button" data-nav="benchmark">Все цифры →</button></div>
+            <ul class="findings" id="best-list"></ul>
+          </article>
+        </div>
+      </section>
+
+      <!-- ВОПРОСЫ -->
+      <section class="view" id="view-questions">
+        <div class="section-head section-head-first">
+          <div>
+            <span class="kicker">Контрольный набор</span>
+            <h2>10 вопросов, из них exact-ловушки</h2>
+            <p class="section-sub">Вопросы с точными именами функций, полей, версий и идентификаторов специально проверяют, где векторный поиск промахивается, а BM25 спасает.</p>
+          </div>
+          <span class="badge badge-mint" id="questions-count">10 вопросов</span>
+        </div>
+        <div class="panel">
+          <div class="table-wrap" style="max-height:none">
+            <table class="data-table" id="questions-table">
+              <thead><tr><th>#</th><th>Вопрос</th><th>Ожидание</th><th>Документ</th><th>Тип</th><th></th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ПОИСК -->
+      <section class="view" id="view-search">
+        <div class="search-hero">
+          <span class="kicker">Ручной retrieval</span>
+          <h2>Сравните выдачу вживую</h2>
+          <p class="section-sub">Выберите вариант, индекс и порог. Для rewrite запрос переформулирует DeepSeek; если ключа нет — сработает heuristic.</p>
+          <div class="search-form">
+            <input id="search-q" type="search" placeholder="Например: beta__fixture_echo или как переопределить каталог результатов?" autocomplete="off">
+            <button class="button button-primary" id="search-run">Искать →</button>
+          </div>
+          <div class="examples-row" id="search-examples"></div>
+          <div class="search-options">
+            <label class="inline-field">вариант
+              <select class="select" id="search-variant">
+                <option value="vector">только вектор</option>
+                <option value="filter">вектор + фильтр</option>
+                <option value="hybrid" selected>вектор + BM25</option>
+                <option value="rewrite">hybrid + rewrite</option>
+              </select>
+            </label>
+            <label class="inline-field">индекс
+              <select class="select" id="search-strategy"><option value="structural">structural</option><option value="fixed">fixed</option></select>
+            </label>
+            <label class="inline-field">top-k до <input class="select" id="search-before" type="number" min="1" max="100" value="20" style="width:70px"></label>
+            <label class="inline-field">top-k после <input class="select" id="search-after" type="number" min="1" max="30" value="5" style="width:70px"></label>
+            <label class="inline-field">порог <input class="select" id="search-threshold" type="number" min="0" max="1" step="0.01" value="0.42" style="width:80px"></label>
+            <label class="switch"><input id="search-rewrite" type="checkbox"><span></span>переформулировать</label>
+          </div>
+        </div>
+
+        <div id="search-meta" class="search-meta">Введите запрос или выберите пример.</div>
+        <div class="two-col" id="search-layout" style="margin-top:0">
+          <div class="search-results" id="search-results"></div>
+          <article class="panel" id="search-answer" style="min-height:320px">
+            <div class="panel-head"><div><span class="kicker">RAG-ответ</span><h3>По найденному контексту</h3></div></div>
+            <div class="empty-state" style="margin:0 18px 18px"><div class="empty-icon">✦</div><p>Сначала выполните поиск, затем нажмите «Ответить по контексту».</p></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- БЕНЧМАРК -->
+      <section class="view" id="view-benchmark">
+        <div class="section-head section-head-first">
+          <div>
+            <span class="kicker">Эксперимент</span>
+            <h2>4 варианта × 2 индекса</h2>
+            <p class="section-sub">Для каждого вопроса проверяется, попал ли нужный документ с gold-маркером в контекст, и сколько чанков в контексте не относятся к ответу.</p>
+          </div>
+          <span class="badge" id="bench-saved-at">—</span>
+        </div>
+
+        <div class="toolbar">
+          <label class="inline-field">top-k до <input class="select" id="bench-before" type="number" min="1" max="100" value="20" style="width:70px"></label>
+          <label class="inline-field">top-k после <input class="select" id="bench-after" type="number" min="1" max="30" value="5" style="width:70px"></label>
+          <label class="inline-field">порог <input class="select" id="bench-threshold" type="number" min="0" max="1" step="0.01" value="0.42" style="width:80px"></label>
+          <span class="muted">Rewrite: 10 вызовов DeepSeek, остальное локально.</span>
+          <button class="button button-primary" id="bench-run">▶ Прогнать заново</button>
+          <a class="button button-ghost" href="/api/export/benchmark" download>↓ JSON</a>
+        </div>
+
+        <div class="metric-grid" id="bench-metrics"></div>
+
+        <div class="section-head">
+          <div><span class="kicker">Сводка</span><h2>Hits и мусор по вариантам</h2></div>
+          <span class="muted">hits — из 10; мусор — среднее число лишних чанков на вопрос</span>
+        </div>
+        <div class="panel">
+          <div class="table-wrap" style="max-height:none">
+            <table class="data-table" id="bench-table">
+              <thead><tr><th>Индекс</th><th>Вариант</th><th class="num">Hits</th><th class="num">Мусор / вопрос</th><th class="num">Контекст</th><th class="num">Отсечено</th><th class="num">мс</th><th></th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <article class="panel" style="padding:16px 18px">
+            <span class="kicker">Итог по chunking</span>
+            <div id="bench-strategy-totals" style="margin-top:10px"></div>
+          </article>
+          <article class="panel" style="padding:16px 18px">
+            <span class="kicker">Query rewrite</span>
+            <div id="bench-rewrites" style="margin-top:10px;max-height:320px;overflow:auto"></div>
+          </article>
+        </div>
+
+        <div class="section-head">
+          <div><span class="kicker">По вопросам</span><h2>Матрица попаданий</h2></div>
+          <span class="muted" id="matrix-note">выберите вариант в таблице</span>
+        </div>
+        <div id="bench-detail"></div>
+      </section>
+
+      <!-- ПРОВЕРКИ -->
+      <section class="view" id="view-tests">
+        <div class="section-head section-head-first">
+          <div><span class="kicker">Самопроверка</span><h2>Всё ли на месте</h2><p class="section-sub">Проверки идут по реальному индексу, BM25, retrieval-вариантам и сохранённому бенчмарку.</p></div>
+          <button class="button button-primary" id="tests-run">✓ Прогнать проверки</button>
+        </div>
+        <div id="tests-content"><div class="empty-state"><div class="empty-icon">✓</div><p>Нажмите «Прогнать проверки».</p></div></div>
+      </section>
+
+      <footer class="footer"><span>Day 23 · hybrid retrieval · Rust + vanilla JS</span><span class="mono" id="footer-index">—</span></footer>
+    </main>
+  </div>
+
+  <div class="toast-stack" id="toast-stack"></div>
+  <div class="busy-overlay" id="busy-overlay" hidden><div class="busy-card"><div class="spinner"></div><strong id="busy-title">Работаю…</strong><span id="busy-detail"></span></div></div>
+</body>
+</html>

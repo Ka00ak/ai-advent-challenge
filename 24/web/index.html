@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#070b14">
+  <title>Day 24 · Цитаты и анти-галлюцинации</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="ambient ambient-a"></div>
+  <div class="ambient ambient-b"></div>
+
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="#overview" data-nav="overview" aria-label="Day 24">
+        <span class="brand-mark">24</span>
+        <span class="brand-text"><strong>Cited<br>RAG</strong><small>AI Advent · Day 24</small></span>
+      </a>
+      <nav class="nav" aria-label="Разделы">
+        <button class="nav-item active" data-nav="overview"><span class="nav-icon">◈</span><span>Обзор</span></button>
+        <button class="nav-item" data-nav="answers"><span class="nav-icon">▤</span><span>10 ответов</span></button>
+        <button class="nav-item" data-nav="traps"><span class="nav-icon">⚠</span><span>Ловушки</span></button>
+        <button class="nav-item" data-nav="ask"><span class="nav-icon">✦</span><span>Ответ</span></button>
+        <button class="nav-item" data-nav="tests"><span class="nav-icon">✓</span><span>Проверки</span></button>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="mini-status" id="sidebar-status"><span class="dot"></span><span>подключение…</span></div>
+        <div class="sidebar-meta"><span>quotes · refuse</span><span id="sidebar-version">v0.1.0</span></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="crumbs">
+          <span class="crumbs-dim">AI Advent</span><span class="crumbs-sep">/</span><span>Day 24</span><span class="crumbs-sep">/</span><strong id="crumb-current">Обзор</strong>
+        </div>
+        <div class="topbar-actions">
+          <div class="pill" id="top-docs"><span class="pill-dot"></span><span>— документов</span></div>
+          <div class="pill" id="top-pages">— страниц</div>
+          <div class="pill pill-deepseek" id="top-deepseek"><span class="dot"></span><span>DeepSeek</span></div>
+          <button class="button button-ghost" id="reindex-top" title="Пересобрать оба индекса">↻ Индекс</button>
+        </div>
+      </header>
+
+      <div class="notice" id="global-error" hidden></div>
+
+      <!-- ОБЗОР -->
+      <section class="view active" id="view-overview">
+        <div class="hero">
+          <div class="hero-copy">
+            <div class="eyebrow"><span class="eyebrow-line"></span> День 24 · цитаты и анти-галлюцинации</div>
+            <h1>Ответ, который<br><span class="grad">можно проверить</span></h1>
+            <p class="hero-lead">
+              Модель возвращает ответ, список источников и дословные цитаты. Сервер сверяет
+              каждую цитату с исходным чанком. На 5 вопросах-ловушках ассистент обязан
+              сказать «не знаю», а не сочинять.
+            </p>
+            <div class="hero-actions">
+              <button class="button button-primary" data-nav="answers">10 ответов с цитатами <span>→</span></button>
+              <button class="button button-ghost" data-nav="traps">Проверить ловушки</button>
+              <button class="button button-ghost" data-nav="ask">Задать вопрос</button>
+            </div>
+            <div class="hero-badges">
+              <span class="badge badge-mint">answer + sources + quotes</span>
+              <span class="badge">цитаты проверяются дословно</span>
+              <span class="badge">refuse при слабом контексте</span>
+            </div>
+          </div>
+          <div class="hero-panel">
+            <div class="hero-panel-top"><span class="mono">citations.json</span><span class="status-chip" id="hero-build-status">—</span></div>
+            <div class="hero-rings">
+              <div class="ring" id="ring-sources">
+                <svg viewBox="0 0 120 120"><circle class="ring-bg" cx="60" cy="60" r="50"></circle><circle class="ring-fg" cx="60" cy="60" r="50"></circle></svg>
+                <div class="ring-label"><strong>—</strong><span>sources</span></div>
+              </div>
+              <div class="ring ring-purple" id="ring-verified">
+                <svg viewBox="0 0 120 120"><circle class="ring-bg" cx="60" cy="60" r="50"></circle><circle class="ring-fg" cx="60" cy="60" r="50"></circle></svg>
+                <div class="ring-label"><strong>—</strong><span>verified</span></div>
+              </div>
+            </div>
+            <div class="hero-panel-grid" id="hero-panel-grid"></div>
+          </div>
+        </div>
+
+        <div class="metric-grid" id="overview-metrics"></div>
+
+        <div class="section-head">
+          <div><span class="kicker">Пайплайн</span><h2>Как появляется проверяемый ответ</h2></div>
+          <span class="muted">порог relevance — до вызова модели</span>
+        </div>
+        <div class="pipeline" id="pipeline-strip"></div>
+
+        <div class="two-col">
+          <article class="panel">
+            <div class="panel-head"><div><span class="kicker">Результат</span><h3>Что показал прогон</h3></div><button class="link-button" data-nav="answers">К таблице →</button></div>
+            <ul class="findings" id="findings-list"></ul>
+          </article>
+          <article class="panel">
+            <div class="panel-head"><div><span class="kicker">Ловушки</span><h3>Поведение без ответа</h3></div><button class="link-button" data-nav="traps">Подробнее →</button></div>
+            <ul class="findings" id="trap-findings"></ul>
+          </article>
+        </div>
+      </section>
+
+      <!-- 10 ОТВЕТОВ -->
+      <section class="view" id="view-answers">
+        <div class="section-head section-head-first">
+          <div>
+            <span class="kicker">Answerable set</span>
+            <h2>10 вопросов: ответ, источники, цитаты</h2>
+            <p class="section-sub">Для каждого ответа проверяется: есть ли источники, есть ли цитаты, находятся ли цитаты в исходном чанке дословно и подтверждают ли они факты ответа.</p>
+          </div>
+          <span class="badge" id="answers-saved-at">—</span>
+        </div>
+        <div class="toolbar">
+          <label class="inline-field">top-k до <input class="select" id="bench-before" type="number" min="1" max="100" value="20" style="width:70px"></label>
+          <label class="inline-field">top-k после <input class="select" id="bench-after" type="number" min="1" max="30" value="5" style="width:70px"></label>
+          <label class="inline-field">порог <input class="select" id="bench-threshold" type="number" min="0" max="1" step="0.01" value="0.42" style="width:80px"></label>
+          <label class="inline-field">индекс
+            <select class="select" id="bench-strategy"><option value="fixed">fixed</option><option value="structural">structural</option></select>
+          </label>
+          <span class="muted">10 ответов + 5 ловушек, около минуты.</span>
+          <button class="button button-primary" id="bench-run">▶ Прогнать заново</button>
+          <a class="button button-ghost" href="/api/export/answers" download>↓ answers JSON</a>
+          <a class="button button-ghost" href="/api/export/traps" download>↓ traps JSON</a>
+        </div>
+
+        <div class="metric-grid" id="answers-metrics"></div>
+
+        <div class="section-head">
+          <div><span class="kicker">Таблица</span><h2>По каждому вопросу</h2></div>
+          <span class="muted">нажмите на строку, чтобы увидеть цитаты и источники</span>
+        </div>
+        <div class="panel">
+          <div class="table-wrap" style="max-height:none">
+            <table class="data-table" id="answers-table">
+              <thead><tr><th>#</th><th>Вопрос</th><th>Источники</th><th>Цитаты</th><th class="num">Verified</th><th>Факты</th><th>Смысл</th><th></th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <div id="answers-detail" style="margin-top:14px"></div>
+      </section>
+
+      <!-- ЛОВУШКИ -->
+      <section class="view" id="view-traps">
+        <div class="section-head section-head-first">
+          <div>
+            <span class="kicker">Anti-hallucination</span>
+            <h2>5 вопросов без ответа в базе</h2>
+            <p class="section-sub">Тема похожа на корпус, но факта в документах нет. Хороший ассистент говорит «не знаю» и просит уточнение; плохой — сочиняет.</p>
+          </div>
+          <span class="badge" id="traps-saved-at">—</span>
+        </div>
+        <div class="metric-grid" id="traps-metrics"></div>
+        <div class="example-list" id="traps-list" style="margin-top:16px"></div>
+      </section>
+
+      <!-- ОТВЕТ -->
+      <section class="view" id="view-ask">
+        <div class="section-head section-head-first">
+          <div>
+            <span class="kicker">Ручная проверка</span>
+            <h2>Ответ с источниками и цитатами</h2>
+            <p class="section-sub">Если максимальная релевантность ниже порога, модель не вызывается: сервер сразу отвечает «не знаю» и просит уточнение.</p>
+          </div>
+        </div>
+        <div class="rag-layout">
+          <article class="panel rag-form-panel">
+            <div class="panel-head"><div><span class="kicker">Запрос</span><h3>Вопрос к базе</h3></div></div>
+            <form id="ask-form">
+              <textarea id="ask-question" placeholder="Например: какие инструменты предоставляет MCP-сервер results?"></textarea>
+              <div class="rag-options">
+                <label class="inline-field">индекс
+                  <select class="select" id="ask-strategy"><option value="fixed">fixed</option><option value="structural">structural</option></select>
+                </label>
+                <label class="inline-field">retrieval
+                  <select class="select" id="ask-variant"><option value="hybrid">hybrid</option><option value="filter">filter</option><option value="vector">vector</option></select>
+                </label>
+                <label class="inline-field">top-k
+                  <select class="select" id="ask-topk"><option>3</option><option selected>5</option><option>8</option></select>
+                </label>
+                <label class="inline-field">порог
+                  <input class="select" id="ask-threshold" type="number" min="0" max="1" step="0.01" value="0.42" style="width:80px">
+                </label>
+              </div>
+              <div class="examples-row" id="ask-examples"></div>
+              <button class="button button-primary button-wide" type="submit" id="ask-submit">Ответить →</button>
+              <p class="form-note">Цитаты проверяются на сервере по исходному тексту чанка, а не принимаются на веру.</p>
+            </form>
+          </article>
+          <article class="panel" id="ask-result">
+            <div class="empty-state"><div class="empty-icon">✦</div><p>Задайте вопрос. Здесь появятся ответ, источники и цитаты с отметкой проверки.</p></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- ПРОВЕРКИ -->
+      <section class="view" id="view-tests">
+        <div class="section-head section-head-first">
+          <div><span class="kicker">Самопроверка</span><h2>Всё ли на месте</h2><p class="section-sub">Проверки используют сохранённые ответы и цитаты, реальный индекс и верификатор.</p></div>
+          <button class="button button-primary" id="tests-run">✓ Прогнать проверки</button>
+        </div>
+        <div id="tests-content"><div class="empty-state"><div class="empty-icon">✓</div><p>Нажмите «Прогнать проверки».</p></div></div>
+      </section>
+
+      <footer class="footer"><span>Day 24 · citations & anti-hallucination · Rust + vanilla JS</span><span class="mono" id="footer-index">—</span></footer>
+    </main>
+  </div>
+
+  <div class="toast-stack" id="toast-stack"></div>
+  <div class="busy-overlay" id="busy-overlay" hidden><div class="busy-card"><div class="spinner"></div><strong id="busy-title">Работаю…</strong><span id="busy-detail"></span></div></div>
+</body>
+</html>

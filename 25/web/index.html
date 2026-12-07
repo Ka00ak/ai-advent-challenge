@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#070b14">
+  <title>Day 25 · Мини-чат с RAG и памятью</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="ambient ambient-a"></div>
+  <div class="ambient ambient-b"></div>
+
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="#overview" data-nav="overview" aria-label="Day 25">
+        <span class="brand-mark">25</span>
+        <span class="brand-text"><strong>Chat<br>Memory</strong><small>AI Advent · Day 25</small></span>
+      </a>
+      <nav class="nav" aria-label="Разделы">
+        <button class="nav-item active" data-nav="overview"><span class="nav-icon">◈</span><span>Обзор</span></button>
+        <button class="nav-item" data-nav="chat"><span class="nav-icon">✦</span><span>Чат</span></button>
+        <button class="nav-item" data-nav="scenarios"><span class="nav-icon">⇄</span><span>Сценарии</span></button>
+        <button class="nav-item" data-nav="tests"><span class="nav-icon">✓</span><span>Проверки</span></button>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="mini-status" id="sidebar-status"><span class="dot"></span><span>подключение…</span></div>
+        <div class="sidebar-meta"><span>RAG · memory</span><span id="sidebar-version">v0.1.0</span></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="crumbs">
+          <span class="crumbs-dim">AI Advent</span><span class="crumbs-sep">/</span><span>Day 25</span><span class="crumbs-sep">/</span><strong id="crumb-current">Обзор</strong>
+        </div>
+        <div class="topbar-actions">
+          <div class="pill" id="top-docs"><span class="pill-dot"></span><span>— документов</span></div>
+          <div class="pill" id="top-pages">— страниц</div>
+          <div class="pill pill-deepseek" id="top-deepseek"><span class="dot"></span><span>DeepSeek</span></div>
+          <button class="button button-ghost" id="reindex-top" title="Пересобрать оба индекса">↻ Индекс</button>
+        </div>
+      </header>
+
+      <div class="notice" id="global-error" hidden></div>
+
+      <!-- ОБЗОР -->
+      <section class="view active" id="view-overview">
+        <div class="hero">
+          <div class="hero-copy">
+            <div class="eyebrow"><span class="eyebrow-line"></span> День 25 · мини-чат с RAG и памятью</div>
+            <h1>Диалог, который<br><span class="grad">помнит контекст</span></h1>
+            <p class="hero-lead">
+              Чат хранит историю, на каждом ходе ищет контекст в базе и всегда показывает
+              источники. Неполные вопросы вроде «а как это настроить?» сначала
+              восстанавливаются в полный поисковый вопрос, а цель диалога живёт в памяти задачи.
+            </p>
+            <div class="hero-actions">
+              <button class="button button-primary" data-nav="chat">Открыть чат <span>→</span></button>
+              <button class="button button-ghost" data-nav="scenarios">Сравнить сценарии</button>
+            </div>
+            <div class="hero-badges">
+              <span class="badge badge-mint">history + memory</span>
+              <span class="badge">restore incomplete question</span>
+              <span class="badge">sources на каждом ответе</span>
+            </div>
+          </div>
+          <div class="hero-panel">
+            <div class="hero-panel-top"><span class="mono">session.memory</span><span class="status-chip" id="hero-build-status">—</span></div>
+            <div class="hero-rings">
+              <div class="ring" id="ring-original">
+                <svg viewBox="0 0 120 120"><circle class="ring-bg" cx="60" cy="60" r="50"></circle><circle class="ring-fg" cx="60" cy="60" r="50"></circle></svg>
+                <div class="ring-label"><strong>—</strong><span>original</span></div>
+              </div>
+              <div class="ring ring-purple" id="ring-restored">
+                <svg viewBox="0 0 120 120"><circle class="ring-bg" cx="60" cy="60" r="50"></circle><circle class="ring-fg" cx="60" cy="60" r="50"></circle></svg>
+                <div class="ring-label"><strong>—</strong><span>restored</span></div>
+              </div>
+            </div>
+            <div class="hero-panel-grid" id="hero-panel-grid"></div>
+          </div>
+        </div>
+
+        <div class="metric-grid" id="overview-metrics"></div>
+
+        <div class="section-head">
+          <div><span class="kicker">Диалог</span><h2>Как обрабатывается каждая реплика</h2></div>
+          <span class="muted">история → восстановление → RAG → ответ</span>
+        </div>
+        <div class="pipeline" id="pipeline-strip"></div>
+
+        <div class="two-col">
+          <article class="panel">
+            <div class="panel-head"><div><span class="kicker">Сценарии</span><h3>Два диалога по 10 сообщений</h3></div><button class="link-button" data-nav="scenarios">Все детали →</button></div>
+            <ul class="findings" id="findings-list"></ul>
+          </article>
+          <article class="panel">
+            <div class="panel-head"><div><span class="kicker">Память задачи</span><h3>Что сохраняется</h3></div></div>
+            <ul class="findings">
+              <li><b>Цель</b> — обновляется накопительно и не теряется к концу диалога.</li>
+              <li><b>Ограничения</b> и <b>уточнения</b> — только то, что пользователь явно сказал.</li>
+              <li><b>Сущности</b> — точные имена функций, серверов и идентификаторов.</li>
+              <li><b>История</b> — последние реплики участвуют в восстановлении вопроса и генерации.</li>
+            </ul>
+          </article>
+        </div>
+      </section>
+
+      <!-- ЧАТ -->
+      <section class="view" id="view-chat">
+        <div class="section-head section-head-first">
+          <div>
+            <span class="kicker">Мини-чат</span>
+            <h2>Спросите базу знаний</h2>
+            <p class="section-sub">Попробуйте сначала спросить про планировщик, а затем задать неполный вопрос «А как часто он это делает?». В деталях ответа видно восстановленный поисковый вопрос.</p>
+          </div>
+          <div class="chunk-stats">
+            <span class="badge" id="chat-session-badge">новая сессия</span>
+            <button class="button button-ghost" id="chat-new">＋ Новая сессия</button>
+          </div>
+        </div>
+        <div class="chat-layout">
+          <article class="panel chat-panel">
+            <div class="chat-messages" id="chat-messages">
+              <div class="empty-state"><div class="empty-icon">✦</div><p>Начните диалог. История и память появятся здесь.</p></div>
+            </div>
+            <form class="chat-input" id="chat-form">
+              <textarea id="chat-question" rows="2" placeholder="Например: расскажи про планировщик фоновых задач…"></textarea>
+              <button class="button button-primary" type="submit" id="chat-send">→</button>
+            </form>
+            <div class="chat-settings">
+              <label class="inline-field">индекс
+                <select class="select" id="chat-strategy"><option value="fixed">fixed</option><option value="structural">structural</option></select>
+              </label>
+              <label class="inline-field">top-k
+                <select class="select" id="chat-topk"><option>3</option><option selected>5</option><option>8</option></select>
+              </label>
+              <label class="inline-field">порог
+                <input class="select" id="chat-threshold" type="number" min="0" max="1" step="0.01" value="0.42" style="width:80px">
+              </label>
+              <span class="muted" id="chat-status">готов</span>
+            </div>
+          </article>
+          <aside class="chat-side">
+            <article class="panel" style="padding:16px 18px">
+              <span class="kicker">Память задачи</span>
+              <div id="memory-panel" class="memory-panel"></div>
+            </article>
+            <article class="panel" style="padding:16px 18px">
+              <span class="kicker">Подсказки</span>
+              <div class="examples-row" id="chat-examples"></div>
+              <p class="form-note">Неполный вопрос без истории не восстановить: именно поэтому чат сначала смотрит на предыдущие реплики.</p>
+            </article>
+          </aside>
+        </div>
+      </section>
+
+      <!-- СЦЕНАРИИ -->
+      <section class="view" id="view-scenarios">
+        <div class="section-head section-head-first">
+          <div>
+            <span class="kicker">Эксперимент</span>
+            <h2>Исходная фраза против восстановленной</h2>
+            <p class="section-sub">Два диалога по 10 сообщений, в каждом 5 вопросов с предметом только в предыдущих репликах. Сравнивается, попал ли нужный чанк в top-k до и после восстановления.</p>
+          </div>
+          <span class="badge" id="scenario-saved-at">—</span>
+        </div>
+        <div class="toolbar">
+          <label class="inline-field">индекс
+            <select class="select" id="scenario-strategy"><option value="fixed">fixed</option><option value="structural">structural</option></select>
+          </label>
+          <label class="inline-field">top-k после <input class="select" id="scenario-topk" type="number" min="1" max="30" value="5" style="width:70px"></label>
+          <label class="inline-field">порог <input class="select" id="scenario-threshold" type="number" min="0" max="1" step="0.01" value="0.42" style="width:80px"></label>
+          <span class="muted">20 ответов, около минуты.</span>
+          <button class="button button-primary" id="scenario-run">▶ Прогнать заново</button>
+          <a class="button button-ghost" href="/api/export/scenarios" download>↓ JSON</a>
+        </div>
+        <div class="metric-grid" id="scenario-metrics"></div>
+        <div id="scenario-list" style="margin-top:16px"></div>
+      </section>
+
+      <!-- ПРОВЕРКИ -->
+      <section class="view" id="view-tests">
+        <div class="section-head section-head-first">
+          <div><span class="kicker">Самопроверка</span><h2>Всё ли на месте</h2><p class="section-sub">Проверки используют сохранённые сценарии, реальный индекс и память цели.</p></div>
+          <button class="button button-primary" id="tests-run">✓ Прогнать проверки</button>
+        </div>
+        <div id="tests-content"><div class="empty-state"><div class="empty-icon">✓</div><p>Нажмите «Прогнать проверки».</p></div></div>
+      </section>
+
+      <footer class="footer"><span>Day 25 · chat + RAG + task memory · Rust + vanilla JS</span><span class="mono" id="footer-index">—</span></footer>
+    </main>
+  </div>
+
+  <div class="toast-stack" id="toast-stack"></div>
+  <div class="busy-overlay" id="busy-overlay" hidden><div class="busy-card"><div class="spinner"></div><strong id="busy-title">Работаю…</strong><span id="busy-detail"></span></div></div>
+</body>
+</html>

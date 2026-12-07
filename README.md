@@ -23,3 +23,7 @@
 | [19](./19) | 26.11.2026 | Rust, ratatui | `cd 19 && cargo run -- tui` |
 | [20](./20) | 27.11.2026 | Rust, ratatui | `cd 20 && cargo run -- tui` |
 | [21](./21) | 30.11.2026 | Rust, Web | `cd 21 && cargo run` |
+| [22](./22) | 01.12.2026 | Rust, Web | `cd 22 && cargo run` |
+| [23](./23) | 02.12.2026 | Rust, Web | `cd 23 && cargo run` |
+| [24](./24) | 03.12.2026 | Rust, Web | `cd 24 && cargo run` |
+| [25](./25) | 04.12.2026 | Rust, Web | `cd 25 && cargo run` |

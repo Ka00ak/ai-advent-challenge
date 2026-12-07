@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#070b14">
+  <title>Day 22 · Первый RAG-запрос</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="ambient ambient-a"></div>
+  <div class="ambient ambient-b"></div>
+
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="#overview" data-nav="overview" aria-label="Day 22">
+        <span class="brand-mark">22</span>
+        <span class="brand-text">
+          <strong>First<br>RAG</strong>
+          <small>AI Advent · Day 22</small>
+        </span>
+      </a>
+      <nav class="nav" aria-label="Разделы">
+        <button class="nav-item active" data-nav="overview"><span class="nav-icon">◈</span><span>Обзор</span></button>
+        <button class="nav-item" data-nav="questions"><span class="nav-icon">?</span><span>10 вопросов</span></button>
+        <button class="nav-item" data-nav="benchmark"><span class="nav-icon">⇄</span><span>Сравнение</span></button>
+        <button class="nav-item" data-nav="agent"><span class="nav-icon">✦</span><span>RAG-агент</span></button>
+        <button class="nav-item" data-nav="tests"><span class="nav-icon">✓</span><span>Проверки</span></button>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="mini-status" id="sidebar-status"><span class="dot"></span><span>подключение…</span></div>
+        <div class="sidebar-meta">
+          <span>Rust · DeepSeek</span>
+          <span id="sidebar-version">v0.1.0</span>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="crumbs">
+          <span class="crumbs-dim">AI Advent</span><span class="crumbs-sep">/</span>
+          <span>Day 22</span><span class="crumbs-sep">/</span>
+          <strong id="crumb-current">Обзор</strong>
+        </div>
+        <div class="topbar-actions">
+          <div class="pill" id="top-docs"><span class="pill-dot"></span><span>— документов</span></div>
+          <div class="pill" id="top-pages">— страниц</div>
+          <div class="pill pill-deepseek" id="top-deepseek"><span class="dot"></span><span>DeepSeek</span></div>
+          <button class="button button-ghost" id="reindex-top" title="Пересобрать оба индекса">↻ Индекс</button>
+        </div>
+      </header>
+
+      <div class="notice" id="global-error" hidden></div>
+
+      <!-- ОБЗОР -->
+      <section class="view active" id="view-overview">
+        <div class="hero">
+          <div class="hero-copy">
+            <div class="eyebrow"><span class="eyebrow-line"></span> День 22 · первый RAG-запрос</div>
+            <h1>Поиск, который<br><span class="grad">попадает в ответ</span></h1>
+            <p class="hero-lead">
+              Вопрос → поиск релевантных чанков → склейка с вопросом → DeepSeek.
+              На 10 контрольных вопросах видно, что даёт RAG по сравнению с ответом
+              модели без доступа к базе, и где именно происходит промах: в поиске или в генерации.
+            </p>
+            <div class="hero-actions">
+              <button class="button button-primary" data-nav="benchmark">Смотреть сравнение <span>→</span></button>
+              <button class="button button-ghost" data-nav="questions">10 контрольных вопросов</button>
+              <button class="button button-ghost" data-nav="agent">Спросить агента</button>
+            </div>
+            <div class="hero-badges">
+              <span class="badge badge-mint">RAG / no-RAG</span>
+              <span class="badge">10 вопросов · 10 источников</span>
+              <span class="badge">fixed + structural</span>
+            </div>
+          </div>
+          <div class="hero-panel">
+            <div class="hero-panel-top"><span class="mono">index/manifest.json</span><span class="status-chip" id="hero-build-status">—</span></div>
+            <div class="hero-rings">
+              <div class="ring" id="ring-rag">
+                <svg viewBox="0 0 120 120"><circle class="ring-bg" cx="60" cy="60" r="50"></circle><circle class="ring-fg" cx="60" cy="60" r="50"></circle></svg>
+                <div class="ring-label"><strong>—</strong><span>RAG</span></div>
+              </div>
+              <div class="ring ring-purple" id="ring-no-rag">
+                <svg viewBox="0 0 120 120"><circle class="ring-bg" cx="60" cy="60" r="50"></circle><circle class="ring-fg" cx="60" cy="60" r="50"></circle></svg>
+                <div class="ring-label"><strong>—</strong><span>no-RAG</span></div>
+              </div>
+            </div>
+            <div class="hero-panel-grid" id="hero-panel-grid"></div>
+          </div>
+        </div>
+
+        <div class="metric-grid" id="overview-metrics"></div>
+
+        <div class="section-head">
+          <div><span class="kicker">Пайплайн</span><h2>Пять шагов одного RAG-запроса</h2></div>
+          <span class="muted">DeepSeek не делает эмбеддинги, только генерацию</span>
+        </div>
+        <div class="pipeline" id="pipeline-strip"></div>
+
+        <div class="two-col">
+          <article class="panel">
+            <div class="panel-head"><div><span class="kicker">Корпус</span><h3>Документы базы</h3></div><span class="badge" id="corpus-format-line">—</span></div>
+            <div class="table-wrap">
+              <table class="data-table" id="corpus-table">
+                <thead><tr><th>Документ</th><th>Формат</th><th class="num">Страниц</th><th class="num">Символов</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </article>
+          <article class="panel">
+            <div class="panel-head"><div><span class="kicker">Выводы</span><h3>Что показывает эксперимент</h3></div><button class="link-button" data-nav="benchmark">К таблице →</button></div>
+            <ul class="findings" id="findings-list"></ul>
+          </article>
+        </div>
+      </section>
+
+      <!-- 10 ВОПРОСОВ -->
+      <section class="view" id="view-questions">
+        <div class="section-head section-head-first">
+          <div>
+            <span class="kicker">Контрольный набор</span>
+            <h2>10 вопросов с ожиданием и источником</h2>
+            <p class="section-sub">Для каждого вопроса зафиксировано, что должно быть в ответе и в каком документе лежит ответ. Маркеры <span class="mono">gold</span> используются для автоматической проверки поиска.</p>
+          </div>
+          <span class="badge badge-mint" id="questions-count">10 вопросов</span>
+        </div>
+        <div class="panel">
+          <div class="table-wrap" style="max-height:none">
+            <table class="data-table" id="questions-table">
+              <thead><tr><th>#</th><th>Вопрос</th><th>Ожидание</th><th>Документ</th><th>Gold-маркеры</th><th></th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="section-head">
+          <div><span class="kicker">Как читать</span><h2>Две разные ошибки</h2></div>
+        </div>
+        <div class="strategy-grid">
+          <article class="strategy-card">
+            <div class="strategy-card-top"><div><span class="kicker">Ошибка 1</span><h3>Промах поиска</h3></div><span class="strategy-tag">retrieval miss</span></div>
+            <p class="description">Нужный документ вообще не попал в top-k. Модель физически не могла ответить: контекста с фактом нет.</p>
+            <div class="strategy-stats"><div class="strategy-stat"><span>Признак</span><strong>rank &gt; k</strong></div><div class="strategy-stat"><span>Лечение</span><strong>ч. 23</strong></div></div>
+          </article>
+          <article class="strategy-card structural">
+            <div class="strategy-card-top"><div><span class="kicker">Ошибка 2</span><h3>Промах генерации</h3></div><span class="strategy-tag">generation miss</span></div>
+            <p class="description">Нужный чанк найден и передан модели, но ответ не содержит обязательных фактов или содержит лишнее.</p>
+            <div class="strategy-stats"><div class="strategy-stat"><span>Признак</span><strong>rank ≤ k</strong></div><div class="strategy-stat"><span>Лечение</span><strong>промпт</strong></div></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- СРАВНЕНИЕ -->
+      <section class="view" id="view-benchmark">
+        <div class="section-head section-head-first">
+          <div>
+            <span class="kicker">Эксперимент</span>
+            <h2>RAG против ответа по памяти</h2>
+            <p class="section-sub">10 вопросов × 2 режима. Оценка автоматическая: в ответе должны присутствовать все обязательные термины вопроса. Ниже — сохранённый реальный прогон.</p>
+          </div>
+          <span class="badge" id="bench-saved-at">—</span>
+        </div>
+
+        <div class="toolbar">
+          <div class="segmented" id="bench-strategy">
+            <button data-strategy="fixed">fixed</button>
+            <button class="active" data-strategy="structural">structural</button>
+          </div>
+          <label class="inline-field">top-k <select class="select" id="bench-topk"><option>3</option><option selected>5</option><option>8</option><option>10</option></select></label>
+          <span class="muted" id="bench-run-note">Реальный прогон делает 20 вызовов DeepSeek и занимает около минуты.</span>
+          <button class="button button-primary" id="bench-run">▶ Прогнать заново</button>
+        </div>
+
+        <div class="metric-grid" id="bench-metrics"></div>
+
+        <div class="strategy-grid" style="margin-top:14px">
+          <article class="panel" style="padding:16px 18px">
+            <span class="kicker">Итог по стратегиям</span>
+            <div id="bench-strategy-summary" style="margin-top:10px"></div>
+          </article>
+          <article class="panel" style="padding:16px 18px">
+            <span class="kicker">Разбор ошибок</span>
+            <div id="bench-errors" style="margin-top:10px"></div>
+          </article>
+        </div>
+
+        <div class="section-head">
+          <div><span class="kicker">По вопросам</span><h2>Что ответили модели</h2></div>
+          <span class="muted">нажмите на строку, чтобы раскрыть источники и оба ответа</span>
+        </div>
+        <div class="panel">
+          <div class="table-wrap" style="max-height:none">
+            <table class="data-table" id="bench-table">
+              <thead><tr><th>#</th><th>Вопрос</th><th>Поиск</th><th>RAG</th><th>no-RAG</th><th>Класс ошибки</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <div id="bench-detail" style="margin-top:14px"></div>
+      </section>
+
+      <!-- RAG-АГЕНТ -->
+      <section class="view" id="view-agent">
+        <div class="section-head section-head-first">
+          <div>
+            <span class="kicker">Ручная проверка</span>
+            <h2>Агент с двумя режимами</h2>
+            <p class="section-sub">Один и тот же вопрос можно отправить с поиском по базе или без него. В режиме RAG видны найденные чанки и их оценки.</p>
+          </div>
+        </div>
+        <div class="rag-layout">
+          <article class="panel rag-form-panel">
+            <div class="panel-head"><div><span class="kicker">Запрос</span><h3>Вопрос к агенту</h3></div></div>
+            <form id="agent-form">
+              <div class="segmented" id="agent-mode" style="margin-bottom:12px">
+                <button type="button" class="active" data-mode="rag">с RAG</button>
+                <button type="button" data-mode="no_rag">без RAG</button>
+              </div>
+              <textarea id="agent-question" placeholder="Например: какие инструменты предоставляет MCP-сервер results?"></textarea>
+              <div class="rag-options">
+                <label class="inline-field">индекс
+                  <select class="select" id="agent-strategy"><option value="structural">structural</option><option value="fixed">fixed</option></select>
+                </label>
+                <label class="inline-field">top-k
+                  <select class="select" id="agent-topk"><option>3</option><option selected>5</option><option>8</option></select>
+                </label>
+              </div>
+              <div class="examples-row" id="agent-examples"></div>
+              <button class="button button-primary button-wide" type="submit" id="agent-submit">Спросить →</button>
+              <p class="form-note">Ключ DeepSeek читается на сервере из DEEPSEEK_API_KEY и не попадает в браузер.</p>
+            </form>
+          </article>
+          <article class="panel rag-answer-panel" id="agent-result">
+            <div class="empty-state"><div class="empty-icon">✦</div><p>Задайте вопрос. В режиме RAG здесь появятся ответ и найденные источники.</p></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- ПРОВЕРКИ -->
+      <section class="view" id="view-tests">
+        <div class="section-head section-head-first">
+          <div><span class="kicker">Самопроверка</span><h2>Всё ли на месте</h2><p class="section-sub">Проверки выполняются на сервере по реальному индексу и сохранённому прогону. Ключ DeepSeek не требуется.</p></div>
+          <button class="button button-primary" id="tests-run">✓ Прогнать проверки</button>
+        </div>
+        <div id="tests-content"><div class="empty-state"><div class="empty-icon">✓</div><p>Нажмите «Прогнать проверки».</p></div></div>
+      </section>
+
+      <footer class="footer">
+        <span>Day 22 · первый RAG-запрос · Rust + vanilla JS</span>
+        <span class="mono" id="footer-index">—</span>
+      </footer>
+    </main>
+  </div>
+
+  <div class="toast-stack" id="toast-stack"></div>
+  <div class="busy-overlay" id="busy-overlay" hidden>
+    <div class="busy-card"><div class="spinner"></div><strong id="busy-title">Работаю…</strong><span id="busy-detail"></span></div>
+  </div>
+</body>
+</html>
