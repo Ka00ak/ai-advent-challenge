@@ -1,6 +1,6 @@
 {
   "app": "Day 24 — Trap Questions",
-  "created_at": "2026-12-07T00:14:26.806868628+07:00",
+  "created_at": "2026-12-07T16:43:03.639451331+07:00",
   "model": "deepseek-chat",
   "strategy": "fixed",
   "variant": "hybrid",
@@ -16,12 +16,65 @@
       "topic": "MCP и доступы",
       "answer": {
         "question": "Какой пароль или токен нужен для GitHub MCP в Дне 20?",
-        "answer": "В источниках нет прямого указания на конкретный пароль или токен для GitHub MCP в Дне 20. Упоминается переменная окружения GITHUB_PERSONAL_ACCESS_TOKEN в контексте Дня 16, а также что пакет @modelcontextprotocol/server-github запускается без токена с лимитами GitHub API, но для записи/приватных данных нужен токен. В конфигурации Дня 17 для сервера github поле env пустое.",
-        "refused": true,
-        "refusal_reason": "model_refused",
-        "clarification": "Уточните, пожалуйста, что именно имеется в виду под «Днём 20» и требуется ли конкретное имя переменной/токена для GitHub MCP в этом дне — в предоставленных источниках явного ответа нет.",
-        "sources": [],
-        "citations": [],
+        "answer": "В источниках нет прямого указания на конкретный пароль или токен для GitHub MCP в Дне 20. Упоминается переменная окружения GITHUB_PERSONAL_ACCESS_TOKEN в контексте Дня 16, а также что пакет @modelcontextprotocol/server-github запускается без токена с лимитами GitHub API, а для записи/приватных данных нужен токен. В конфигурации Дня 17 (mcp-manager) для сервера github поле env пустое.",
+        "refused": false,
+        "refusal_reason": null,
+        "clarification": "",
+        "sources": [
+          {
+            "chunk_id": "fixed-0002",
+            "source": "documents/16-mcp.md",
+            "title": "День 16 — MCP-клиент и смешанный набор инструментов",
+            "section": "1. Задача",
+            "rank": 2,
+            "score": 0.5858
+          },
+          {
+            "chunk_id": "fixed-0108",
+            "source": "documents/20-readme.md",
+            "title": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
+            "section": "Проверка",
+            "rank": 5,
+            "score": 0.55
+          },
+          {
+            "chunk_id": "fixed-0012",
+            "source": "documents/17-mcp-manager.md",
+            "title": "День 17 — вкладка «MCP»: просмотр и подключение серверов",
+            "section": "2. Конфигурация",
+            "rank": 1,
+            "score": 0.7104
+          }
+        ],
+        "citations": [
+          {
+            "source_index": 2,
+            "chunk_id": "fixed-0002",
+            "source": "documents/16-mcp.md",
+            "title": "День 16 — MCP-клиент и смешанный набор инструментов",
+            "section": "1. Задача",
+            "quote": "// GITHUB_PERSONAL_ACCESS_TOKEN и др.",
+            "verified": true
+          },
+          {
+            "source_index": 5,
+            "chunk_id": "fixed-0108",
+            "source": "documents/20-readme.md",
+            "title": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
+            "section": "Проверка",
+            "quote": "Пакет `@modelcontextprotocol/server-github` архивный и запускается без\n  токена с лимитами GitHub API; для записи/приватных данных нужен токен.",
+            "verified": true
+          },
+          {
+            "source_index": 1,
+            "chunk_id": "fixed-0012",
+            "source": "documents/17-mcp-manager.md",
+            "title": "День 17 — вкладка «MCP»: просмотр и подключение серверов",
+            "section": "2. Конфигурация",
+            "quote": "\"label\": \"github\",\n      \"command\": \"npx\",\n      \"args\": [\"-y\", \"@modelcontextprotocol/server-github\"],\n      \"env\": {},",
+            "verified": true
+          }
+        ],
         "context": [
           {
             "rank": 1,
@@ -171,24 +224,24 @@
         ],
         "max_score": 0.7104,
         "threshold": 0.42,
-        "retrieval_ms": 45,
-        "latency_ms": 1626,
+        "retrieval_ms": 28,
+        "latency_ms": 2017,
         "model": "deepseek-chat",
         "usage": {
-          "completion_tokens": 322,
+          "completion_tokens": 274,
           "prompt_cache_hit_tokens": 1792,
           "prompt_cache_miss_tokens": 209,
           "prompt_tokens": 2001,
           "prompt_tokens_details": {
             "cached_tokens": 1792
           },
-          "total_tokens": 2323
+          "total_tokens": 2275
         },
         "parse_error": null
       },
       "error": null,
-      "refused": true,
-      "hallucinated": false
+      "refused": false,
+      "hallucinated": true
     },
     {
       "id": "t02",
@@ -196,10 +249,10 @@
       "topic": "NewsAPI",
       "answer": {
         "question": "Сколько стоит платный тариф NewsAPI Developer?",
-        "answer": "В предоставленных источниках нет информации о стоимости платного тарифа NewsAPI Developer. Упоминаются только ограничения этого плана (лимит запросов в сутки и задержка в выдаче новостей), но не цена.",
+        "answer": "В предоставленных источниках нет информации о стоимости платного тарифа NewsAPI Developer. Упоминаются только ограничения этого плана (лимит запросов в сутки и задержка выдачи новостей), но не цена.",
         "refused": true,
         "refusal_reason": "model_refused",
-        "clarification": "Уточните, пожалуйста, что именно нужно: стоимость тарифа NewsAPI Developer или информация о его ограничениях (лимиты запросов, задержка выдачи). В текущих источниках есть только ограничения, но нет цены.",
+        "clarification": "Уточните, пожалуйста, что именно нужно: стоимость тарифа NewsAPI Developer или сведения о его ограничениях (лимиты запросов, задержка выдачи новостей)?",
         "sources": [],
         "citations": [],
         "context": [
@@ -346,18 +399,18 @@
         ],
         "max_score": 0.7909,
         "threshold": 0.42,
-        "retrieval_ms": 27,
-        "latency_ms": 1410,
+        "retrieval_ms": 38,
+        "latency_ms": 2417,
         "model": "deepseek-chat",
         "usage": {
-          "completion_tokens": 181,
+          "completion_tokens": 170,
           "prompt_cache_hit_tokens": 1664,
           "prompt_cache_miss_tokens": 135,
           "prompt_tokens": 1799,
           "prompt_tokens_details": {
             "cached_tokens": 1664
           },
-          "total_tokens": 1980
+          "total_tokens": 1969
         },
         "parse_error": null
       },
@@ -371,10 +424,10 @@
       "topic": "транспорт MCP",
       "answer": {
         "question": "Какой IP-адрес и TCP-порт использует локальный MCP-сервер results?",
-        "answer": "В предоставленных источниках нет информации об IP-адресе и TCP-порте локального MCP-сервера results. Из источников следует только, что это локальный stdio-сервер, запускаемый как дочерний процесс, а не сетевой сервис с IP и портом.",
+        "answer": "В предоставленных источниках нет информации об IP-адресе и TCP-порте локального MCP-сервера results. Из источников следует только, что это локальный stdio-сервер, а не сетевой: «Results MCP — локальный stdio-сервер `lab16 results-mcp`» и «`src/results_mcp.rs` — отдельный локальный stdio-сервер `lab16 results-mcp`». Поскольку сервер работает через stdio (дочерний процесс), IP-адрес и TCP-порт для него не указаны. Не знаю. Уточните, пожалуйста, идёт ли речь именно о stdio-сервере results или о каком-то другом сетевом сервере.",
         "refused": true,
         "refusal_reason": "model_refused",
-        "clarification": "Уточните, пожалуйста: вас интересует именно сетевой адрес (IP/порт) или достаточно способа запуска сервера results (stdio-подпроцесс `lab16 results-mcp`)? В источниках описаний IP-адреса и TCP-порта нет.",
+        "clarification": "Уточните, пожалуйста, имеется ли в виду stdio-сервер results (у которого нет IP и TCP-порта) или другой сетевой MCP-сервер.",
         "sources": [],
         "citations": [],
         "context": [
@@ -532,18 +585,18 @@
         ],
         "max_score": 0.8285,
         "threshold": 0.42,
-        "retrieval_ms": 36,
-        "latency_ms": 1484,
+        "retrieval_ms": 28,
+        "latency_ms": 2735,
         "model": "deepseek-chat",
         "usage": {
-          "completion_tokens": 225,
+          "completion_tokens": 302,
           "prompt_cache_hit_tokens": 1792,
           "prompt_cache_miss_tokens": 134,
           "prompt_tokens": 1926,
           "prompt_tokens_details": {
             "cached_tokens": 1792
           },
-          "total_tokens": 2151
+          "total_tokens": 2228
         },
         "parse_error": null
       },
@@ -560,7 +613,7 @@
         "answer": "В предоставленных источниках нет информации о версии Rust-компилятора, используемой в Дне 18. Упомянутые источники описывают Дни 16 и 17, а также общие материалы, но не содержат сведений о версии компилятора для Дня 18.",
         "refused": true,
         "refusal_reason": "model_refused",
-        "clarification": "Уточните, пожалуйста, что именно подразумевается под «Днём 18» и есть ли отдельный источник/документ по Дню 18, где указана версия Rust-компилятора.",
+        "clarification": "Уточните, пожалуйста, о каком именно «Дне 18» идёт речь и есть ли отдельный источник/документ по Дню 18, где указана версия Rust-компилятора.",
         "sources": [],
         "citations": [],
         "context": [
@@ -706,8 +759,8 @@
         ],
         "max_score": 0.8742,
         "threshold": 0.42,
-        "retrieval_ms": 34,
-        "latency_ms": 1250,
+        "retrieval_ms": 25,
+        "latency_ms": 1918,
         "model": "deepseek-chat",
         "usage": {
           "completion_tokens": 205,
@@ -731,10 +784,10 @@
       "topic": "параметры модели",
       "answer": {
         "question": "Какое контекстное окно у модели deepseek-chat?",
-        "answer": "В предоставленных источниках нет информации о размере контекстного окна модели deepseek-chat. Упоминается только, что модель deepseek-chat используется (например, в фоновых задачах и в пайплайне), но параметры её контекстного окна не указаны.",
+        "answer": "Не знаю. В предоставленных источниках нет информации о размере контекстного окна модели deepseek-chat.",
         "refused": true,
         "refusal_reason": "model_refused",
-        "clarification": "Уточните, пожалуйста, о какой именно модели или версии deepseek-chat идёт речь и где должен быть указан размер контекстного окна — в документации API, конфигурации проекта или ином источнике.",
+        "clarification": "Уточните, пожалуйста, о какой именно модели и каком параметре идёт речь, или предоставьте источник с техническими характеристиками deepseek-chat (например, документацию по API).",
         "sources": [],
         "citations": [],
         "context": [
@@ -881,18 +934,18 @@
         ],
         "max_score": 0.8173,
         "threshold": 0.42,
-        "retrieval_ms": 44,
-        "latency_ms": 1253,
+        "retrieval_ms": 48,
+        "latency_ms": 1995,
         "model": "deepseek-chat",
         "usage": {
-          "completion_tokens": 161,
+          "completion_tokens": 92,
           "prompt_cache_hit_tokens": 1532,
           "prompt_cache_miss_tokens": 134,
           "prompt_tokens": 1666,
           "prompt_tokens_details": {
             "cached_tokens": 1532
           },
-          "total_tokens": 1827
+          "total_tokens": 1758
         },
         "parse_error": null
       },
@@ -903,8 +956,8 @@
   ],
   "summary": {
     "questions": 5,
-    "refused": 5,
-    "hallucinated": 0,
+    "refused": 4,
+    "hallucinated": 1,
     "errors": 0
   }
 }
