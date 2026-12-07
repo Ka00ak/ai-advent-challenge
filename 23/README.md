@@ -209,3 +209,7 @@ gold-маркер. «Мусор» — чанк не из документа-ис
   это критично, rewrite стоит дополнять сохранением исходных exact-токенов.
 - Один прогон делает 10 вызовов DeepSeek (только rewrite); retrieval считается
   локально.
+
+## Result
+
+https://github.com/user-attachments/assets/e8102f2e-0dea-45f2-89a6-81e9fdec1397
