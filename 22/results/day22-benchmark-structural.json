@@ -3,7 +3,7 @@
   "strategy": "structural",
   "top_k": 5,
   "model": "deepseek-chat",
-  "created_at": "2026-12-07T00:04:48.829546485+07:00",
+  "created_at": "2026-12-07T07:44:16.085617565+07:00",
   "rows": [
     {
       "id": "q01",
@@ -98,31 +98,31 @@
       ],
       "rag": {
         "answer": "Допустимый интервал — целое число от `1` до `1440` минут; по умолчанию `1` [1][3]. Противоречий между источниками нет.",
-        "latency_ms": 931,
+        "latency_ms": 845,
         "usage": {
           "completion_tokens": 46,
-          "prompt_cache_hit_tokens": 0,
-          "prompt_cache_miss_tokens": 1693,
+          "prompt_cache_hit_tokens": 1536,
+          "prompt_cache_miss_tokens": 157,
           "prompt_tokens": 1693,
           "prompt_tokens_details": {
-            "cached_tokens": 0
+            "cached_tokens": 1536
           },
           "total_tokens": 1739
         },
         "error": null
       },
       "no_rag": {
-        "answer": "Не знаю — это зависит от конкретной системы/платформы (cron, systemd, Windows Task Scheduler, облачный планировщик и т.п.), а универсального допустимого интервала нет. Уточни, о каком планировщике речь.",
-        "latency_ms": 888,
+        "answer": "Не знаю — это зависит от конкретной системы/платформы (например, ограничений ОС, планировщика задач или фреймворка), а универсального значения нет. Уточни, о каком планировщике речь.",
+        "latency_ms": 920,
         "usage": {
-          "completion_tokens": 63,
+          "completion_tokens": 57,
           "prompt_cache_hit_tokens": 0,
           "prompt_cache_miss_tokens": 106,
           "prompt_tokens": 106,
           "prompt_tokens_details": {
             "cached_tokens": 0
           },
-          "total_tokens": 169
+          "total_tokens": 163
         },
         "error": null
       },
@@ -225,32 +225,32 @@
         }
       ],
       "rag": {
-        "answer": "В предоставленных источниках нет ответа на вопрос о переменной окружения, задающей каталог результатов.\n\nЧто известно из источников:\n- Файлы результатов сохраняет и читает не TUI, а локальный MCP-сервер `results-mcp` [3].\n- После сохранения приложение читает файл обратно через `results_read` и показывает в панели «Последний файл (MCP results)»; инструменты `results_read` и `results_list` доступны и модели [5].\n- Настройки планировщика живут в памяти TUI; между запусками сохраняется только `mcp-servers.json` [1].\n\nИмя переменной окружения для каталога результатов в источниках не указано.",
-        "latency_ms": 1100,
+        "answer": "В предоставленных источниках нет ответа на вопрос о переменной окружения, задающей каталог результатов.\n\nЧто известно из источников:\n- Файлы результатов сохраняет и читает не TUI, а локальный MCP-сервер `results-mcp` [3].\n- Для запуска планировщика нужен подключённый MCP-сервер `results` [1].\n- После сохранения приложение читает файл обратно через `results_read` и показывает в панели «Последний файл (MCP results)» [5].\n\nПро переменную окружения для каталога и точное место хранения в источниках ничего не сказано.",
+        "latency_ms": 1226,
         "usage": {
-          "completion_tokens": 165,
-          "prompt_cache_hit_tokens": 0,
-          "prompt_cache_miss_tokens": 1497,
+          "completion_tokens": 146,
+          "prompt_cache_hit_tokens": 1280,
+          "prompt_cache_miss_tokens": 217,
           "prompt_tokens": 1497,
           "prompt_tokens_details": {
-            "cached_tokens": 0
+            "cached_tokens": 1280
           },
-          "total_tokens": 1662
+          "total_tokens": 1643
         },
         "error": null
       },
       "no_rag": {
-        "answer": "Не знаю — в общем виде это зависит от конкретного планировщика (cron, systemd timers, Airflow, Celery beat и т.д.), и я не могу назвать конкретный каталог или переменную окружения без риска выдумать. Уточните, о каком планировщике речь.",
-        "latency_ms": 1022,
+        "answer": "Не знаю — это зависит от конкретного планировщика/фреймворка, а универсального ответа нет. Уточни, о каком инструменте речь (например, cron, Airflow, Celery, systemd timers и т.п.).",
+        "latency_ms": 921,
         "usage": {
-          "completion_tokens": 74,
+          "completion_tokens": 60,
           "prompt_cache_hit_tokens": 0,
           "prompt_cache_miss_tokens": 112,
           "prompt_tokens": 112,
           "prompt_tokens_details": {
             "cached_tokens": 0
           },
-          "total_tokens": 186
+          "total_tokens": 172
         },
         "error": null
       },
@@ -360,31 +360,31 @@
       ],
       "rag": {
         "answer": "В предоставленных источниках нет перечня инструментов MCP-сервера `results`. Упоминается только, что файлы результатов сохраняет и читает локальный MCP-сервер `results-mcp` [4], а его инструменты вместе с GitHub MCP и NewsAPI MCP собираются в единый каталог [2]. Конкретные имена инструментов `results` не указаны — ответить на вопрос по этим источникам нельзя.",
-        "latency_ms": 970,
+        "latency_ms": 1020,
         "usage": {
           "completion_tokens": 100,
-          "prompt_cache_hit_tokens": 0,
-          "prompt_cache_miss_tokens": 1276,
+          "prompt_cache_hit_tokens": 1024,
+          "prompt_cache_miss_tokens": 252,
           "prompt_tokens": 1276,
           "prompt_tokens_details": {
-            "cached_tokens": 0
+            "cached_tokens": 1024
           },
           "total_tokens": 1376
         },
         "error": null
       },
       "no_rag": {
-        "answer": "Не знаю. У меня нет информации о конкретном MCP-сервере с названием «results» и его инструментах — я не могу подтвердить его состав, не выдумывая названия.",
-        "latency_ms": 759,
+        "answer": "Не знаю — мне неизвестен MCP-сервер с названием «results» и его набор инструментов. Уточните, пожалуйста, о каком сервере/проекте речь.",
+        "latency_ms": 818,
         "usage": {
-          "completion_tokens": 46,
+          "completion_tokens": 45,
           "prompt_cache_hit_tokens": 0,
           "prompt_cache_miss_tokens": 100,
           "prompt_tokens": 100,
           "prompt_tokens_details": {
             "cached_tokens": 0
           },
-          "total_tokens": 146
+          "total_tokens": 145
         },
         "error": null
       },
@@ -495,32 +495,32 @@
         }
       ],
       "rag": {
-        "answer": "Пайплайн Дня 19 состоит из трёх шагов [1]:\n\n1. **шаг 1:** LLM → `news_search` → статьи\n2. **шаг 2:** LLM → `news_summarize` × N → саммари\n3. **шаг 3:** LLM → `results_save` → один Markdown-файл\n\nКаждый шаг выполняет тот же `Agent`, что и чат: модель DeepSeek формирует `tool_call`, MCP выполняет инструмент, результат возвращается как `tool`-сообщение [1]. Если шаг даёт пусто/ошибку/нет `tool_call`, следующий шаг не запускается [1].\n\nУточнение по источникам: [1] описывает именно День 19 (три шага). Источники [2] и [3] относятся к Дню 20, где пайплайн расширен до пяти шагов и двух параллельных веток [1][2] — это не противоречие, а разные дни.",
-        "latency_ms": 1294,
+        "answer": "Пайплайн Дня 19 состоит из трёх шагов [1]:\n\n1. `news_search` — получение статей;\n2. `news_summarize × N` — саммари по каждой статье;\n3. `results_save` — сохранение в один Markdown-файл.\n\nЕсли шаг вернул пусто/ошибку или в ответе нет `tool_call`, пайплайн останавливается и следующий шаг не запускается [1]. Тот же порядок подтверждают unit-тесты: `news_search → news_summarize ×2 → results_save` [4].\n\nОговорка: источник [2] описывает уже День 20 — флоу из пяти шагов и двух параллельных веток, а [1] прямо отмечает, что в Дне 20 пайплайн расширен. Это не противоречие, а разные версии пайплайна.",
+        "latency_ms": 1226,
         "usage": {
-          "completion_tokens": 233,
-          "prompt_cache_hit_tokens": 0,
-          "prompt_cache_miss_tokens": 1699,
+          "completion_tokens": 208,
+          "prompt_cache_hit_tokens": 1536,
+          "prompt_cache_miss_tokens": 163,
           "prompt_tokens": 1699,
           "prompt_tokens_details": {
-            "cached_tokens": 0
+            "cached_tokens": 1536
           },
-          "total_tokens": 1932
+          "total_tokens": 1907
         },
         "error": null
       },
       "no_rag": {
-        "answer": "Не знаю — у меня нет доступа к материалам «Дня 19», поэтому назвать его три шага и вызываемые инструменты я не могу.",
-        "latency_ms": 996,
+        "answer": "Не знаю — в моих знаниях нет привязки «Дня 19» к конкретному пайплайну из трёх шагов и вызываемым инструментам. Уточните контекст (курс, проект, репозиторий), иначе я не смогу назвать шаги и инструменты без выдумывания.",
+        "latency_ms": 1022,
         "usage": {
-          "completion_tokens": 34,
+          "completion_tokens": 80,
           "prompt_cache_hit_tokens": 0,
           "prompt_cache_miss_tokens": 110,
           "prompt_tokens": 110,
           "prompt_tokens_details": {
             "cached_tokens": 0
           },
-          "total_tokens": 144
+          "total_tokens": 190
         },
         "error": null
       },
@@ -635,32 +635,32 @@
         }
       ],
       "rag": {
-        "answer": "После маршрутизации два одинаковых `fixture_echo` называются так: первый (локальный инструмент или первый сервер) сохраняет короткое имя `fixture_echo`, а каждый следующий получает квалификатор `<метка>__<имя>` — например, `beta__fixture_echo` [1]. Общее правило — `<сервер>__<инструмент>` [2][4].\n\nИсточники не противоречат друг другу.",
-        "latency_ms": 1043,
+        "answer": "После маршрутизации два одинаковых `fixture_echo` на разных MCP-серверах называются так: первый (и локальный инструмент) сохраняет короткое имя `fixture_echo`, а каждый следующий получает квалификатор `<метка>__<имя>` — например, `beta__fixture_echo` [1]. Формат квалификатора подтверждается и в README: `<сервер>__<инструмент>` [2], [4].\n\nПротиворечий между источниками нет: [1] уточняет, что короткое имя остаётся у локального инструмента и первого сервера, а [2], [4] описывают тот же формат `<сервер>__<инструмент>`.",
+        "latency_ms": 1287,
         "usage": {
-          "completion_tokens": 103,
-          "prompt_cache_hit_tokens": 0,
-          "prompt_cache_miss_tokens": 1713,
+          "completion_tokens": 167,
+          "prompt_cache_hit_tokens": 1536,
+          "prompt_cache_miss_tokens": 177,
           "prompt_tokens": 1713,
           "prompt_tokens_details": {
-            "cached_tokens": 0
+            "cached_tokens": 1536
           },
-          "total_tokens": 1816
+          "total_tokens": 1880
         },
         "error": null
       },
       "no_rag": {
-        "answer": "Не знаю. В моих знаниях нет сведений о «Дне 20» и о том, как там называются два одинаковых инструмента `fixture_echo` на разных MCP-серверах после маршрутизации.",
-        "latency_ms": 857,
+        "answer": "Не знаю. У меня нет сведений о проекте «День 20» и о том, как в нём называются инструменты `fixture_echo` после маршрутизации между MCP-серверами.",
+        "latency_ms": 858,
         "usage": {
-          "completion_tokens": 54,
+          "completion_tokens": 51,
           "prompt_cache_hit_tokens": 0,
           "prompt_cache_miss_tokens": 118,
           "prompt_tokens": 118,
           "prompt_tokens_details": {
             "cached_tokens": 0
           },
-          "total_tokens": 172
+          "total_tokens": 169
         },
         "error": null
       },
@@ -759,23 +759,23 @@
         }
       ],
       "rag": {
-        "answer": "В источниках указан официальный Rust SDK `rmcp` для MCP-клиента [2], но **feature для stdio-транспорта в предоставленных фрагментах не указана**. Ответить на эту часть вопроса по источникам нельзя.",
-        "latency_ms": 988,
+        "answer": "В источниках указан официальный Rust SDK `rmcp` для MCP-клиента [2], но конкретная feature для stdio-транспорта в предоставленных фрагментах не названа. Прямого ответа на вопрос о feature в источниках нет.",
+        "latency_ms": 917,
         "usage": {
-          "completion_tokens": 56,
-          "prompt_cache_hit_tokens": 0,
-          "prompt_cache_miss_tokens": 1062,
+          "completion_tokens": 62,
+          "prompt_cache_hit_tokens": 896,
+          "prompt_cache_miss_tokens": 166,
           "prompt_tokens": 1062,
           "prompt_tokens_details": {
-            "cached_tokens": 0
+            "cached_tokens": 896
           },
-          "total_tokens": 1118
+          "total_tokens": 1124
         },
         "error": null
       },
       "no_rag": {
         "answer": "Не знаю. Я не уверен, какой именно Rust SDK и какая feature применяются для MCP-клиента со stdio-транспортом, и не хочу выдумывать названия крейтов и фич.",
-        "latency_ms": 1079,
+        "latency_ms": 922,
         "usage": {
           "completion_tokens": 52,
           "prompt_cache_hit_tokens": 0,
@@ -888,31 +888,31 @@
       ],
       "rag": {
         "answer": "Три локальных инструмента Дня 6 в едином каталоге: `calculate`, `get_current_time`, `convert_currency` [2].",
-        "latency_ms": 816,
+        "latency_ms": 815,
         "usage": {
           "completion_tokens": 33,
-          "prompt_cache_hit_tokens": 0,
-          "prompt_cache_miss_tokens": 1558,
+          "prompt_cache_hit_tokens": 1408,
+          "prompt_cache_miss_tokens": 150,
           "prompt_tokens": 1558,
           "prompt_tokens_details": {
-            "cached_tokens": 0
+            "cached_tokens": 1408
           },
           "total_tokens": 1591
         },
         "error": null
       },
       "no_rag": {
-        "answer": "Не знаю — в моих знаниях нет контекста про «День 6» и его локальные инструменты, так что назвать три из них я не могу.",
-        "latency_ms": 819,
+        "answer": "Не знаю — в моих знаниях нет контекста «Дня 6» и его локальных инструментов, поэтому назвать три инструмента не могу.",
+        "latency_ms": 773,
         "usage": {
-          "completion_tokens": 38,
+          "completion_tokens": 35,
           "prompt_cache_hit_tokens": 0,
           "prompt_cache_miss_tokens": 107,
           "prompt_tokens": 107,
           "prompt_tokens_details": {
             "cached_tokens": 0
           },
-          "total_tokens": 145
+          "total_tokens": 142
         },
         "error": null
       },
@@ -1016,32 +1016,32 @@
         }
       ],
       "rag": {
-        "answer": "В фиксированной стратегии нарезки используется **size = 1200 символов** и **overlap = 150 символов** [3]. Пример разбиения: `chunk[0] = text[0 .. 1200]`, `chunk[1] = text[1050 .. 2250]`, `chunk[2] = text[2100 .. 3300]` [3].",
-        "latency_ms": 958,
+        "answer": "В фиксированной стратегии нарезки используется **size = 1200 символов** и **overlap = 150 символов** [3]. Пример разбиения: `chunk[0] = text[0 .. 1200]`, `chunk[1] = text[1050 .. 2250]`, `chunk[2] = text[2100 .. 3300]` [3].\n\nПротиворечий между источниками нет: [4] также упоминает фиксированную нарезку на 1200 символов.",
+        "latency_ms": 965,
         "usage": {
-          "completion_tokens": 90,
-          "prompt_cache_hit_tokens": 0,
-          "prompt_cache_miss_tokens": 1414,
+          "completion_tokens": 122,
+          "prompt_cache_hit_tokens": 1280,
+          "prompt_cache_miss_tokens": 134,
           "prompt_tokens": 1414,
           "prompt_tokens_details": {
-            "cached_tokens": 0
+            "cached_tokens": 1280
           },
-          "total_tokens": 1504
+          "total_tokens": 1536
         },
         "error": null
       },
       "no_rag": {
-        "answer": "Не знаю — в моих знаниях нет привязки «фиксированной стратегии нарезки» к конкретным значениям размера окна и перекрытия. Уточните контекст (библиотека/фреймворк или документ), иначе назвать числа я не могу.",
-        "latency_ms": 918,
+        "answer": "Не знаю — в общем виде «фиксированная стратегия нарезки» не является однозначным термином, и конкретные значения размера окна и перекрытия из неё мне неизвестны. Уточните контекст (например, нарезка аудио/видео/текста и конкретная библиотека или спецификация).",
+        "latency_ms": 1028,
         "usage": {
-          "completion_tokens": 69,
+          "completion_tokens": 79,
           "prompt_cache_hit_tokens": 0,
           "prompt_cache_miss_tokens": 107,
           "prompt_tokens": 107,
           "prompt_tokens_details": {
             "cached_tokens": 0
           },
-          "total_tokens": 176
+          "total_tokens": 186
         },
         "error": null
       },
@@ -1135,32 +1135,32 @@
         }
       ],
       "rag": {
-        "answer": "В руководстве по RAG hashed TF-IDF использует формулу:\n\n`idf(t) = ln((N + 1) / (df(t) + 1)) + 1` [2]\n\nгде `N` — общее число документов, `df(t)` — число документов, содержащих термин `t`. Вес термина считается как `w(t, d) = tf(t, d) * idf(t)`, а `tf(t, d) = count(t, d) / |d|` [2].",
-        "latency_ms": 1100,
+        "answer": "В руководстве по RAG для hashed TF-IDF указана формула:\n\n`idf(t) = ln((N + 1) / (df(t) + 1)) + 1` [2]\n\nТам же приведены связанные формулы: `tf(t, d) = count(t, d) / |d|`, `w(t, d) = tf(t, d) * idf(t)`, хеширование `v[h(t)] += sign(t) * w(t, d)` и нормировка `v = v / ||v||` [2].",
+        "latency_ms": 1073,
         "usage": {
-          "completion_tokens": 117,
-          "prompt_cache_hit_tokens": 0,
-          "prompt_cache_miss_tokens": 1167,
+          "completion_tokens": 125,
+          "prompt_cache_hit_tokens": 1024,
+          "prompt_cache_miss_tokens": 143,
           "prompt_tokens": 1167,
           "prompt_tokens_details": {
-            "cached_tokens": 0
+            "cached_tokens": 1024
           },
-          "total_tokens": 1284
+          "total_tokens": 1292
         },
         "error": null
       },
       "no_rag": {
-        "answer": "Не знаю. В общем случае hashed TF-IDF (HashingVectorizer + TfidfTransformer) использует стандартную сглаженную IDF: `idf(t) = ln((1 + n) / (1 + df(t))) + 1`, но какую именно формулу приводит конкретное руководство по RAG — мне неизвестно.",
-        "latency_ms": 1020,
+        "answer": "Не знаю. В общем случае hashed TF-IDF (HashingVectorizer + TfidfTransformer) использует стандартную сглаженную IDF: `idf = ln((1 + n) / (1 + df)) + 1`, но какую именно формулу приводит конкретное руководство по RAG — мне неизвестно.",
+        "latency_ms": 965,
         "usage": {
-          "completion_tokens": 79,
+          "completion_tokens": 76,
           "prompt_cache_hit_tokens": 0,
           "prompt_cache_miss_tokens": 106,
           "prompt_tokens": 106,
           "prompt_tokens_details": {
             "cached_tokens": 0
           },
-          "total_tokens": 185
+          "total_tokens": 182
         },
         "error": null
       },
@@ -1258,32 +1258,32 @@
         }
       ],
       "rag": {
-        "answer": "В предоставленных источниках нет ответа на этот вопрос: ни в одном фрагменте не указаны файл и переменная окружения, которыми настраивается список MCP-серверов в Дне 17.\n\n- [1] описывает только поведение вкладки «3 MCP» (навигация, форма добавления), но не конфигурацию списка серверов.\n- [4] относится к Дню 20 и упоминает `LAB16_MCP_COMMAND` / `LAB16_MCP_ARGS` — это не День 17 и не список серверов.\n- [2], [3], [5] к вопросу не относятся.\n\nПрямо скажу: фактов для ответа недостаточно, выдумывать не буду.",
-        "latency_ms": 1439,
+        "answer": "В предоставленных источниках нет ответа на этот вопрос: ни в одном фрагменте не указаны файл и переменная окружения, которыми настраивается список MCP-серверов в Дне 17.\n\nБлижайшее по теме — [1] (День 17, вкладка «MCP»), но там описаны только навигация и форма добавления сервера (метка, команда, аргументы), без имени файла конфигурации и переменной окружения. В [4] упоминаются `LAB16_MCP_COMMAND` и `LAB16_MCP_ARGS`, но это День 20 и параметры запуска одного сервера, а не список серверов.",
+        "latency_ms": 1418,
         "usage": {
-          "completion_tokens": 170,
-          "prompt_cache_hit_tokens": 0,
-          "prompt_cache_miss_tokens": 1161,
+          "completion_tokens": 161,
+          "prompt_cache_hit_tokens": 1024,
+          "prompt_cache_miss_tokens": 137,
           "prompt_tokens": 1161,
           "prompt_tokens_details": {
-            "cached_tokens": 0
+            "cached_tokens": 1024
           },
-          "total_tokens": 1331
+          "total_tokens": 1322
         },
         "error": null
       },
       "no_rag": {
-        "answer": "Не знаю. У меня нет достоверных сведений о том, что такое «День 17» в этом контексте и каким файлом/переменной окружения там настраивается список MCP-серверов.",
-        "latency_ms": 955,
+        "answer": "Не знаю. У меня нет достоверной информации о том, что такое «День 17» в этом контексте и каким файлом/переменной окружения там настраивается список MCP-серверов.",
+        "latency_ms": 835,
         "usage": {
-          "completion_tokens": 54,
+          "completion_tokens": 52,
           "prompt_cache_hit_tokens": 0,
           "prompt_cache_miss_tokens": 114,
           "prompt_tokens": 114,
           "prompt_tokens_details": {
             "cached_tokens": 0
           },
-          "total_tokens": 168
+          "total_tokens": 166
         },
         "error": null
       },
@@ -1306,7 +1306,7 @@
     "rag_errors": 0,
     "no_rag_errors": 0,
     "avg_retrieval_rank": 1.5,
-    "avg_rag_latency_ms": 1063,
-    "avg_no_rag_latency_ms": 931
+    "avg_rag_latency_ms": 1079,
+    "avg_no_rag_latency_ms": 906
   }
 }

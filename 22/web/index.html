@@ -49,6 +49,7 @@
           <div class="pill" id="top-docs"><span class="pill-dot"></span><span>— документов</span></div>
           <div class="pill" id="top-pages">— страниц</div>
           <div class="pill pill-deepseek" id="top-deepseek"><span class="dot"></span><span>DeepSeek</span></div>
+          <button class="button button-ghost" id="llm-log-open" title="Показать реальные запросы к DeepSeek">API-журнал</button>
           <button class="button button-ghost" id="reindex-top" title="Пересобрать оба индекса">↻ Индекс</button>
         </div>
       </header>
@@ -255,6 +256,15 @@
     </main>
   </div>
 
+  <div class="llm-modal" id="llm-log-modal" hidden>
+    <div class="llm-modal-card">
+      <div class="llm-modal-head">
+        <div><span class="kicker">LLM API</span><h3>Реальные запросы к DeepSeek</h3><p class="form-note">Тела запросов и ответов без заголовка Authorization. Ключ не показывается.</p></div>
+        <button class="tiny-button" id="llm-log-close">✕ закрыть</button>
+      </div>
+      <div class="llm-log-list" id="llm-log-list"></div>
+    </div>
+  </div>
   <div class="toast-stack" id="toast-stack"></div>
   <div class="busy-overlay" id="busy-overlay" hidden>
     <div class="busy-card"><div class="spinner"></div><strong id="busy-title">Работаю…</strong><span id="busy-detail"></span></div>

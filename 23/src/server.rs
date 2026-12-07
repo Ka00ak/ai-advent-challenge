@@ -13,6 +13,7 @@ use crate::checks::run_all;
 use crate::corpus::Corpus;
 use crate::index::{APP_VERSION, IndexStore, SearchHit};
 use crate::llm::{self, LlmConfig};
+use crate::llm_log;
 use crate::retrieval::{self, RetrievalConfig};
 
 const INDEX_HTML: &str = include_str!("../web/index.html");
@@ -259,6 +260,9 @@ fn route(method: &str, path: &str, _query: &str, body: &[u8], state: &Arc<AppSta
             ),
             Err(error) => Response::error(404, error),
         },
+        ("GET", "/api/llm-log") => Response::json(json!({
+            "calls": llm_log::snapshot(50),
+        })),
         ("GET", "/api/tests") => {
             let store = match state.store.lock() {
                 Ok(store) => store,

@@ -646,3 +646,22 @@ textarea { resize: vertical; min-height: 110px; line-height: 1.55; }
   .result-rank { width: 34px; height: 34px; }
   .rag-options { align-items: flex-start; }
 }
+
+/* ── LLM API log modal ─────────────────────────────────── */
+.llm-modal { position: fixed; inset: 0; z-index: 120; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(4, 7, 13, 0.78); backdrop-filter: blur(7px); }
+.llm-modal[hidden] { display: none; }
+.llm-modal-card { width: min(1120px, 100%); max-height: 90vh; display: flex; flex-direction: column; border: 1px solid var(--border-strong); border-radius: 18px; background: var(--panel-solid); box-shadow: var(--shadow); overflow: hidden; }
+.llm-modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 16px 18px; border-bottom: 1px solid var(--border); }
+.llm-modal-head h3 { margin: 4px 0 0; font-size: 17px; }
+.llm-log-list { overflow: auto; padding: 14px 18px 18px; display: flex; flex-direction: column; gap: 10px; }
+.llm-call { border: 1px solid var(--border); border-radius: 12px; background: rgba(14, 22, 38, 0.68); overflow: hidden; }
+.llm-call-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+.llm-call-title { font-family: var(--mono); font-size: 10px; color: var(--mint); }
+.llm-call-sub { margin-top: 3px; color: var(--text-3); font-size: 9.5px; }
+.llm-call-meta { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.llm-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0; }
+.llm-pane { min-width: 0; padding: 10px 12px; }
+.llm-pane + .llm-pane { border-left: 1px solid var(--border); }
+.llm-pane h5 { margin: 0 0 6px; color: var(--text-3); font-size: 8.5px; text-transform: uppercase; letter-spacing: 0.08em; }
+pre.llm-json { margin: 0; max-height: 280px; overflow: auto; padding: 9px 10px; border-radius: 8px; background: rgba(7, 11, 20, 0.55); color: var(--text-2); font-family: var(--mono); font-size: 9.5px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
+@media (max-width: 780px) { .llm-pair { grid-template-columns: 1fr; } .llm-pane + .llm-pane { border-left: 0; border-top: 1px solid var(--border); } }

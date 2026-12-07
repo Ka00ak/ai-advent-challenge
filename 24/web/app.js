@@ -509,12 +509,55 @@
     }
   }
 
+
+  async function openLlmLog() {
+    const modal = $("#llm-log-modal");
+    if (!modal) return;
+    modal.hidden = false;
+    $("#llm-log-list").innerHTML = `<div class="rag-loading"><div class="pulse-dot"></div><span>Читаю журнал…</span></div>`;
+    try {
+      const data = await api("/api/llm-log");
+      renderLlmLog(data.calls || []);
+    } catch (error) {
+      $("#llm-log-list").innerHTML = `<div class="rag-error">${esc(error.message)}</div>`;
+    }
+  }
+
+  function renderLlmLog(calls) {
+    if (!calls.length) {
+      $("#llm-log-list").innerHTML = `<div class="empty-state"><div class="empty-icon">API</div><p>Журнал пуст. Задайте вопрос или запустите бенчмарк.</p></div>`;
+      return;
+    }
+    $("#llm-log-list").innerHTML = calls.map((call) => {
+      const request = JSON.stringify(call.request, null, 2);
+      const response = call.response ? JSON.stringify(call.response, null, 2) : (call.response_text || call.error || "—");
+      return `<article class="llm-call">
+        <div class="llm-call-head">
+          <div><div class="llm-call-title">#${call.id} · ${esc(call.endpoint)}</div><div class="llm-call-sub">${esc(new Date(call.at).toLocaleString("ru-RU"))} · ${esc(call.model)}</div></div>
+          <div class="llm-call-meta"><span class="flag ${call.error ? "bad" : "good"}">${esc(call.status)}</span><span class="flag">${call.latency_ms} ms</span>${call.response?.usage?.total_tokens ? `<span class="flag">${call.response.usage.total_tokens} tokens</span>` : ""}</div>
+        </div>
+        <div class="llm-pair">
+          <div class="llm-pane"><h5>Request body</h5><pre class="llm-json">${esc(request)}</pre></div>
+          <div class="llm-pane"><h5>Response body</h5><pre class="llm-json">${esc(response)}</pre></div>
+        </div>
+      </article>`;
+    }).join("");
+  }
+
   function bind() {
     $$("[data-nav]").forEach((item) => item.addEventListener("click", (event) => {
       event.preventDefault();
       setView(item.dataset.nav);
     }));
     $("#reindex-top").addEventListener("click", reindex);
+    $("#llm-log-open").addEventListener("click", openLlmLog);
+    $("#llm-log-close").addEventListener("click", () => { $("#llm-log-modal").hidden = true; });
+    $("#llm-log-modal").addEventListener("click", (event) => {
+      if (event.target === $("#llm-log-modal")) $("#llm-log-modal").hidden = true;
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") $("#llm-log-modal").hidden = true;
+    });
     $("#bench-run").addEventListener("click", runBenchmark);
     $("#ask-form").addEventListener("submit", ask);
     $("#tests-run").addEventListener("click", loadTests);

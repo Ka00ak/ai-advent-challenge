@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::index::SearchHit;
+use crate::llm_log;
 
 #[derive(Clone, Debug)]
 pub struct LlmConfig {
@@ -137,16 +138,70 @@ pub fn complete(
             Ok(response) => {
                 let status = response.status();
                 let text = response.text().unwrap_or_default();
+                let latency_ms = started.elapsed().as_millis();
                 if status.is_success() {
-                    let (content, usage) = parse_response(&text)?;
+                    let (content, usage) = match parse_response(&text) {
+                        Ok(parsed) => parsed,
+                        Err(error) => {
+                            llm_log::record(llm_log::LlmExchange {
+                                id: 0,
+                                at: String::new(),
+                                model: config.model.clone(),
+                                endpoint: endpoint.clone(),
+                                status: format!(
+                                    "{} {}",
+                                    status.as_u16(),
+                                    status.canonical_reason().unwrap_or("")
+                                ),
+                                latency_ms,
+                                request: body.clone(),
+                                response: serde_json::from_str(&text).ok(),
+                                response_text: Some(truncate(&text, 4000)),
+                                error: Some(error.to_string()),
+                            });
+                            return Err(error);
+                        }
+                    };
+                    llm_log::record(llm_log::LlmExchange {
+                        id: 0,
+                        at: String::new(),
+                        model: config.model.clone(),
+                        endpoint: endpoint.clone(),
+                        status: format!(
+                            "{} {}",
+                            status.as_u16(),
+                            status.canonical_reason().unwrap_or("")
+                        ),
+                        latency_ms,
+                        request: body.clone(),
+                        response: serde_json::from_str(&text).ok(),
+                        response_text: None,
+                        error: None,
+                    });
                     return Ok(Completion {
                         content,
                         model: config.model.clone(),
-                        latency_ms: started.elapsed().as_millis(),
+                        latency_ms,
                         usage,
                     });
                 }
                 let status_code = status.as_u16();
+                llm_log::record(llm_log::LlmExchange {
+                    id: 0,
+                    at: String::new(),
+                    model: config.model.clone(),
+                    endpoint: endpoint.clone(),
+                    status: format!(
+                        "{} {}",
+                        status_code,
+                        status.canonical_reason().unwrap_or("")
+                    ),
+                    latency_ms,
+                    request: body.clone(),
+                    response: serde_json::from_str(&text).ok(),
+                    response_text: Some(truncate(&text, 4000)),
+                    error: Some(format!("HTTP {status_code}")),
+                });
                 let retryable = status_code == 429 || status.is_server_error();
                 if retryable && attempt == 0 {
                     std::thread::sleep(Duration::from_millis(700));
@@ -162,6 +217,18 @@ pub fn complete(
                 });
             }
             Err(error) => {
+                llm_log::record(llm_log::LlmExchange {
+                    id: 0,
+                    at: String::new(),
+                    model: config.model.clone(),
+                    endpoint: endpoint.clone(),
+                    status: "transport error".to_string(),
+                    latency_ms: started.elapsed().as_millis(),
+                    request: body.clone(),
+                    response: None,
+                    response_text: None,
+                    error: Some(error.to_string()),
+                });
                 if attempt == 0 {
                     std::thread::sleep(Duration::from_millis(700));
                     last_error = Some(LlmError::Http(error.to_string()));

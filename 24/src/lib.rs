@@ -8,6 +8,7 @@ pub mod corpus;
 pub mod embedding;
 pub mod index;
 pub mod llm;
+pub mod llm_log;
 pub mod report;
 pub mod retrieval;
 pub mod server;

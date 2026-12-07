@@ -14,6 +14,7 @@ use crate::checks::run_all;
 use crate::corpus::Corpus;
 use crate::index::{APP_VERSION, IndexStore};
 use crate::llm::LlmConfig;
+use crate::llm_log;
 use crate::retrieval::RetrievalConfig;
 use crate::scenarios::{self, ScenarioBenchmark};
 
@@ -285,6 +286,9 @@ fn route(method: &str, path: &str, query: &str, body: &[u8], state: &Arc<AppStat
                 None => Response::json(json!({"ok": false, "session": null})),
             }
         }
+        ("GET", "/api/llm-log") => Response::json(json!({
+            "calls": llm_log::snapshot(50),
+        })),
         ("GET", "/api/tests") => {
             let store = match state.store.lock() {
                 Ok(store) => store,

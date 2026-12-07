@@ -147,6 +147,8 @@ gold-маркер. «Мусор» — чанк не из документа-ис
 - **Сравнение** — 8 строк (4 варианта × 2 индекса), hits/мусор/контекст,
   query rewrite, матрица по вопросам и раскрытие контекста.
 - **Проверки** — 12 проверок.
+- **API-журнал** — кнопка в верхней панели: реальные запросы rewrite и ответа
+  к DeepSeek, тела запроса и ответа без API-ключа.
 
 ---
 
@@ -158,6 +160,7 @@ gold-маркер. «Мусор» — чанк не из документа-ис
 | GET | `/api/questions` | контрольный набор |
 | GET | `/api/benchmark` | полный сохранённый бенчмарк |
 | GET | `/api/export/benchmark` | скачать JSON |
+| GET | `/api/llm-log` | последние 50 запросов к DeepSeek: request/response body |
 | GET | `/api/tests` | проверки |
 | POST | `/api/retrieve` | `{query, strategy, variant, top_k_before, top_k_after, threshold, rewrite}` |
 | POST | `/api/ask` | тот же retrieval + DeepSeek-ответ |

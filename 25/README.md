@@ -169,6 +169,8 @@ top-20 → top-5, порог 0.42.
 - **Сценарии** — метрики, два диалога, таблица всех реплик: original → restored,
   hit/miss, источники, отказ, цель; запуск прогона и экспорт JSON.
 - **Проверки** — 9 проверок.
+- **API-журнал** — кнопка в верхней панели: реальные запросы восстановления
+  вопроса и ответа к DeepSeek, тела request/response без API-ключа.
 
 Сессия хранится на сервере в памяти, id — в `localStorage`; после перезагрузки
 страницы история подтягивается через `GET /api/session?id=…`.
@@ -185,6 +187,7 @@ top-20 → top-5, порог 0.42.
 | GET | `/api/scenarios` | сохранённый прогон |
 | GET | `/api/export/scenarios` | скачать JSON |
 | GET | `/api/session?id=` | история и память сессии |
+| GET | `/api/llm-log` | последние 50 запросов к DeepSeek: request/response body |
 | GET | `/api/tests` | проверки |
 | POST | `/api/chat` | `{session_id?, message, strategy, top_k_before, top_k_after, threshold}` |
 | POST | `/api/chat/reset` | удалить сессию |

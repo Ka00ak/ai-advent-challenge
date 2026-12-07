@@ -133,6 +133,8 @@ gold-маркеры для проверки поиска и обязательн
 - **RAG-агент** — один вопрос в режиме с RAG или без RAG, top-k, стратегия,
   ответ, usage и найденные источники.
 - **Проверки** — 10 проверок прямо в браузере.
+- **API-журнал** — кнопка в верхней панели: тела реальных запросов к
+  `chat/completions` и ответов DeepSeek, без заголовка Authorization.
 
 ---
 
@@ -144,6 +146,7 @@ gold-маркеры для проверки поиска и обязательн
 | GET | `/api/corpus` | документы и превью |
 | GET | `/api/questions` | контрольный набор |
 | GET | `/api/benchmark?strategy=` | сохранённый прогон |
+| GET | `/api/llm-log` | последние 50 запросов к DeepSeek: request/response body |
 | GET | `/api/tests` | проверки |
 | GET | `/api/export/benchmark?strategy=` | скачать JSON прогона |
 | POST | `/api/search` | `{strategy, query, top_k}` |
