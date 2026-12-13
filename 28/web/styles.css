@@ -497,12 +497,13 @@ body::before {
 .toolbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .toolbar-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 
-.log-list { display: flex; flex-direction: column; gap: 7px; max-height: calc(100vh - 300px); overflow-y: auto; padding-right: 4px; }
-.log-item { border: 1px solid var(--border); border-radius: 11px; background: var(--panel); overflow: hidden; }
+.log-list { display: flex; flex-direction: column; gap: 7px; max-height: max(260px, calc(100vh - 300px)); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding-right: 4px; align-items: stretch; }
+.log-item { flex: 0 0 auto; min-height: 40px; border: 1px solid var(--border); border-radius: 11px; background: var(--panel); overflow: hidden; }
 .log-head {
   display: flex; align-items: center; gap: 8px; width: 100%;
-  padding: 9px 11px; border: none; background: transparent;
+  min-height: 38px; padding: 9px 11px; border: none; background: transparent;
   color: var(--text-2); font: inherit; font-size: 11px; text-align: left; cursor: pointer;
+  flex: 0 0 auto;
 }
 .log-head:hover { background: rgba(148, 163, 184, 0.05); }
 .log-seq { color: var(--text-3); font-family: var(--mono); font-size: 10px; min-width: 34px; }
