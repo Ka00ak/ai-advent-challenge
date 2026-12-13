@@ -479,15 +479,23 @@ function ui() {
       if (this.tab !== 'run' || !window.Chart) return;
       const rep = this.bench.report;
       if (!rep || !rep.variants || !rep.variants.length) return;
-      this.drawQualityChart(rep.variants);
-      this.drawSpeedChart(rep.variants);
+      clearTimeout(this.chartTimer);
+      const grid = document.querySelector('.charts-grid');
+      if (grid && !grid.offsetParent) {
+        this.chartTimer = setTimeout(() => this.redrawCharts(), 120);
+        return;
+      }
+      this.chartTimer = setTimeout(() => {
+        this.drawQualityChart(rep.variants);
+        this.drawSpeedChart(rep.variants);
+      }, 50);
     },
 
     chartOptions() {
       return {
         responsive: true,
         maintainAspectRatio: false,
-        animation: { duration: 250 },
+        animation: false,
         plugins: {
           legend: { display: true, labels: { color: '#a9b6cc', boxWidth: 10, font: { size: 11 } } },
           tooltip: { backgroundColor: 'rgba(9,16,28,0.95)', borderColor: 'rgba(148,163,184,0.25)', borderWidth: 1, titleColor: '#e6edf7', bodyColor: '#a9b6cc' },
@@ -501,10 +509,15 @@ function ui() {
 
     drawQualityChart(variants) {
       const el = document.getElementById('chart-quality');
-      if (!el) return;
+      if (!el || !el.isConnected) return;
+      const ctx = el.getContext('2d');
+      if (!ctx) return;
       const rows = variants.filter((v) => v.status === 'done' && v.summary && v.summary.questions > 0);
       if (!rows.length) return;
-      if (this.charts.quality) this.charts.quality.destroy();
+      if (this.charts.quality) {
+        try { this.charts.quality.destroy(); } catch (e) { /* stale canvas */ }
+        this.charts.quality = null;
+      }
       const colors = { base: '#63e6be', quant: '#60a5fa', size: '#f59e0b', context: '#a78bfa', prompt: '#fb7185' };
       const groups = ['base', 'quant', 'size', 'context', 'prompt'];
       const datasets = groups.map((g) => ({
@@ -520,6 +533,7 @@ function ui() {
         pointRadius: 7,
         pointHoverRadius: 9,
       })).filter((d) => d.data.length);
+      try {
       this.charts.quality = new Chart(el, {
         type: 'scatter',
         data: { datasets },
@@ -544,15 +558,26 @@ function ui() {
           },
         },
       });
+      } catch (e) {
+        this.charts.quality = null;
+        (window.__chartErrors = window.__chartErrors || []).push('quality: ' + (e && (e.stack || e.message) || e));
+        console.warn('quality chart:', e);
+      }
     },
 
     drawSpeedChart(variants) {
       const el = document.getElementById('chart-speed');
-      if (!el) return;
+      if (!el || !el.isConnected) return;
+      const ctx = el.getContext('2d');
+      if (!ctx) return;
       const rows = variants.filter((v) => v.status === 'done' && v.summary && v.summary.questions > 0);
       if (!rows.length) return;
-      if (this.charts.speed) this.charts.speed.destroy();
+      if (this.charts.speed) {
+        try { this.charts.speed.destroy(); } catch (e) { /* stale canvas */ }
+        this.charts.speed = null;
+      }
       const labels = rows.map((v) => shortModel(v.plan.label));
+      try {
       this.charts.speed = new Chart(el, {
         type: 'bar',
         data: {
@@ -589,6 +614,11 @@ function ui() {
           },
         },
       });
+      } catch (e) {
+        this.charts.speed = null;
+        (window.__chartErrors = window.__chartErrors || []).push('speed: ' + (e && (e.stack || e.message) || e));
+        console.warn('speed chart:', e);
+      }
     },
   };
 }
