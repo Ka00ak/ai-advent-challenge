@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module Day26.Jobs
+module Day27.Jobs
   ( Job (..)
   , Jobs
   , newJobs

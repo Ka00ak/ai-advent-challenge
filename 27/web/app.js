@@ -1,132 +1,52 @@
-/* Day 26 · local LLM budget lab — Alpine state + WebSocket streaming + Chart.js */
+/* Day 27 · local chat — lifecycle, queue, cancellation, failures */
 
-// Remove x-cloak before Alpine starts: app.js is loaded before alpine.min.js.
-document.querySelectorAll('[x-cloak]').forEach((el) => el.removeAttribute('x-cloak'));
-
-window.addEventListener('error', (e) => {
-  const box = document.createElement('div');
-  box.className = 'js-error';
-  box.textContent = 'JS error: ' + (e.message || e.error || 'unknown');
-  document.body.appendChild(box);
-});
-window.addEventListener('unhandledrejection', (e) => {
-  const box = document.createElement('div');
-  box.className = 'js-error';
-  box.textContent = 'JS rejection: ' + (e.reason && (e.reason.message || e.reason));
-  document.body.appendChild(box);
-});
-
-const TITLES = {
-  overview: 'Обзор',
-  model: 'Модель',
-  chat: 'Запросы',
-  sweeps: 'Свипы и границы',
-  results: 'Результаты',
-};
-
-const PRESETS = {
-  short: 'Скажи одним предложением, что такое квантование LLM.',
-  medium: 'Объясни в 5 пунктах разницу между MoE и dense моделью, приведи примеры.',
-  long:
-    'Ниже текст. Прочитай и кратко перескажи в 3 пунктах.\n\n' +
-    'RAG-система ищет релевантные чанки в индексе. '.repeat(100),
-};
-
-function ctxLabel(n) {
-  n = Number(n);
-  return n >= 1024 ? Math.round(n / 1024) + 'k' : String(n);
-}
-
-function shortModel(key) {
-  return String(key || '')
-    .replace(/^qwen\//, '')
-    .replace(/^lmstudio-community\//, '');
-}
-
-function lab() {
+function ui() {
   return {
-    tab: 'overview',
-    tabTitle: 'Обзор',
-    models: [],
-    loaded: [],
-    results: [],
-    hw: {},
-    lmUp: false,
-    busy: false,
-    running: false,
-    err: '',
+    // form / model
     model: '',
     ctx: 4096,
     gpu: 'max',
-    ttl: 1800,
-    prompt: PRESETS.short,
-    maxTokens: 256,
+    input: '',
+    maxTokens: 512,
     think: false,
-    loadInfo: '',
-    loadLog: '',
-    currentText: '',
-    currentReasoning: '',
-    currentRun: null,
-    lastRun: null,
-    runLabel: '—',
-    job: null,
-    jobRunning: false,
-    jobLog: [],
-    ctxList: [2048, 4096, 8192, 16384, 32768],
-    ratioList: [0, 0.25, 0.5, 1],
-    sizeList: [1000, 2000, 3500, 5000],
-    ctxSweep: [],
-    offloadSweep: [],
-    ws: null,
-    wsOk: false,
-    pending: {},
-    charts: {},
-    _loadedKey: null,
-    _loadedIdent: null,
-    _refreshTimer: null,
 
-    // ── lifecycle ───────────────────────────────────────────
+    // status
+    wsOk: false,
+    lmUp: false,
+    models: [],
+    loaded: [],
+    hardware: {},
+    loadVisible: false,
+    loadPhaseLabel: '',
+    loadLine: '',
+    hasActive: false,
+    queueBusy: false,
+    liveTps: '—',
+
+    // internals
+    ws: null,
+    reconnectTimer: null,
+    leaving: false,
+    queue: { active: null, pending: [] },
+    activeAssistantId: null,
+    liveStart: 0,
+    liveChars: 0,
+    sent: {},
+    errorTimer: null,
 
     init() {
-      const boot = window.__INITIAL__ || {};
-      if (boot.hardware) this.hw = boot.hardware;
-      if (typeof boot.lmUp === 'boolean') this.lmUp = boot.lmUp;
-      if (Array.isArray(boot.models)) {
-        this.models = boot.models;
-        const pref = this.models.find((m) => /1\.7b/i.test(m.key)) || this.models[0];
-        if (pref) this.model = pref.key;
-      }
-      if (Array.isArray(boot.loaded)) this.loaded = boot.loaded;
-      if (Array.isArray(boot.results)) {
-        this.results = boot.results;
-        this.ctxSweep = this.results
-          .filter((r) => r.kind === 'ctx' && !r.error)
-          .sort((a, b) => a.ctx - b.ctx);
-        this.offloadSweep = this.results.filter((r) => r.kind === 'offload' && !r.error);
-      }
-      const wanted = new URLSearchParams(location.search).get('tab');
-      if (wanted && TITLES[wanted]) {
-        this.tab = wanted;
-        this.tabTitle = TITLES[wanted];
-      }
-      if (this.tab === 'sweeps') {
-        this.redrawCharts();
-        setTimeout(() => this.redrawCharts(), 250);
-      }
+      window.app = this;
       const sel = document.getElementById('model-select');
       if (sel && sel.value) this.model = sel.value;
       this.connect();
-      this.refreshState();
-      this.refreshResults();
-      this._refreshTimer = setInterval(() => this.refreshState(), 5000);
+      window.addEventListener('beforeunload', () => {
+        if (this.ws) this.ws.close();
+      });
+      const input = document.getElementById('input');
+      if (input) setTimeout(() => input.focus(), 100);
     },
 
-    setTab(t) {
-      this.tab = t;
-      this.tabTitle = TITLES[t] || t;
-      if (t === 'sweeps') setTimeout(() => this.redrawCharts(), 80);
-      if (t === 'results') this.refreshResults();
-    },
+    // ── connection ──────────────────────────────────────────
 
     connect() {
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
@@ -134,16 +54,20 @@ function lab() {
       this.ws = ws;
       ws.onopen = () => {
         this.wsOk = true;
-        this.pushJobLog('websocket подключён');
+        this.log('ws', 'WebSocket подключён');
       };
       ws.onclose = () => {
         this.wsOk = false;
-        Object.values(this.pending).forEach((p) => {
-          try { p.reject(new Error('соединение с сервером потеряно')); } catch (e) {}
-        });
-        this.pending = {};
-        this.running = false;
-        if (this.ws === ws) setTimeout(() => this.connect(), 1500);
+        this.hasActive = false;
+        this.log('ws', 'WebSocket закрыт');
+        if (this.leaving) {
+          this.leaving = false;
+          setTimeout(() => this.showError('Соединение закрыто — сервер остановил генерацию'), 400);
+        }
+        if (this.ws === ws) {
+          clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = setTimeout(() => this.connect(), 1200);
+        }
       };
       ws.onerror = () => { this.wsOk = false; };
       ws.onmessage = (ev) => {
@@ -151,561 +75,547 @@ function lab() {
       };
     },
 
-    send(obj) {
+    sendWs(obj) {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-        throw new Error('нет соединения с сервером (websocket)');
+        this.showError('Нет соединения с сервером');
+        return false;
       }
       this.ws.send(JSON.stringify(obj));
+      return true;
     },
 
-    // ── state ───────────────────────────────────────────────
-
-    async refreshState() {
-      try {
-        const s = await fetch('/api/state').then((r) => r.json());
-        this.hw = s.hardware || {};
-        this.models = s.models || [];
-        this.loaded = s.loaded || [];
-        this.lmUp = !!s.lmUp;
-        this.busy = !!s.busy;
-        if (!this.model || !this.models.some((m) => m.key === this.model)) {
-          const pref = this.models.find((m) => /1\.7b/i.test(m.key)) || this.models[0];
-          if (pref) this.model = pref.key;
-        }
-      } catch (e) {
-        this.lmUp = false;
-      }
-    },
-
-    async refreshResults() {
-      try {
-        const rs = await fetch('/api/results').then((r) => r.json());
-        this.results = Array.isArray(rs) ? rs : [];
-        this.ctxSweep = this.results
-          .filter((r) => r.kind === 'ctx' && !r.error)
-          .sort((a, b) => a.ctx - b.ctx);
-        this.offloadSweep = this.results.filter((r) => r.kind === 'offload' && !r.error);
-        if (this.tab === 'sweeps') this.redrawCharts();
-      } catch (e) { /* ignore */ }
-    },
-
-    refreshPanels() {
-      if (window.htmx) {
-        htmx.ajax('GET', '/partials/results', { target: '#results-panel' });
-        htmx.ajax('GET', '/partials/models', { target: '#models-panel' });
-      }
-    },
-
-    // ── event stream ────────────────────────────────────────
+    // ── events ──────────────────────────────────────────────
 
     onEvent(ev) {
       switch (ev.type) {
-        case 'hw':
-          this.hw = ev.hardware || this.hw;
+        case 'hello':
+          this.lmUp = !!ev.lmUp;
+          this.models = ev.models || [];
+          this.loaded = ev.loaded || [];
+          this.hardware = ev.hardware || {};
+          this.renderHistory(ev.history || []);
+          this.queue = ev.queue || { active: null, pending: [] };
+          this.hasActive = !!this.queue.active;
+          this.queueBusy = this.hasActive || this.queue.pending.length > 0;
+          this.renderQueue();
+          this.applyQueueStatuses();
+          this.updateOffline();
+          this.log('ws', 'подключено к серверу');
           break;
-        case 'log':
-          this.pushJobLog(ev.line);
+
+        case 'state':
+          if (this.lmUp !== !!ev.lmUp) {
+            this.log('state', ev.lmUp ? 'LM Studio online' : 'LM Studio offline');
+          }
+          this.lmUp = !!ev.lmUp;
+          this.loaded = ev.loaded || [];
+          this.hardware = ev.hardware || {};
+          this.updateOffline();
           break;
-        case 'job': {
-          const j = ev.job || {};
-          this.job = j;
-          this.jobRunning = j.status === 'running';
-          if (j.message) this.pushJobLog(j.message);
-          if (j.status === 'done') {
-            this.pushJobLog('задача завершена');
-            this.collectJobResults(j);
-            this._loadedKey = null;
-            this._loadedIdent = null;
-            this.refreshResults();
-            this.refreshState();
-            this.refreshPanels();
-          } else if (j.status === 'failed') {
-            this.pushJobLog('ошибка: ' + (j.error || 'unknown'));
-            this.err = j.error || 'задача завершилась ошибкой';
-            this.refreshResults();
+
+        case 'models':
+          this.models = ev.models || [];
+          break;
+
+        case 'queue':
+          this.queue = ev.queue || { active: null, pending: [] };
+          this.hasActive = !!this.queue.active;
+          this.queueBusy = this.hasActive || this.queue.pending.length > 0;
+          this.renderQueue();
+          this.applyQueueStatuses();
+          break;
+
+        case 'message_queued':
+          if (ev.clientId) delete this.sent[ev.clientId];
+          this.appendMessage(ev.user);
+          this.appendMessage(ev.assistant);
+          this.toggleWelcome();
+          this.log('queue', `запрос в очереди #${ev.position}${ev.truncated ? ' · история обрезана' : ''}`);
+          this.scrollToBottom();
+          break;
+
+        case 'message_status':
+          this.setStatus(ev.assistantId, ev.status);
+          if (ev.status === 'generating') {
+            this.liveStart = Date.now();
+            this.liveChars = 0;
+            this.liveTps = '…';
           }
           break;
-        }
-        case 'result_added':
-          /* final table is refreshed on run_done / job done */
+
+        case 'load_start':
+          this.loadVisible = true;
+          this.loadPhaseLabel = `Загрузка ${ev.display || ev.model || 'модели'}…`;
+          this.loadLine = '';
+          document.getElementById('load-banner').hidden = false;
+          document.getElementById('load-banner-text').textContent = this.loadPhaseLabel;
+          document.getElementById('load-banner-line').textContent = '';
+          if (ev.assistantId) this.setStatus(ev.assistantId, 'loading');
+          this.log('load', `загрузка ${ev.display || ev.model} · ctx ${ev.ctx}`);
           break;
-        case 'run_start':
-          this.runLabel = 'генерация…';
-          this.pushJobLog('run ' + ev.id);
+
+        case 'load_progress':
+          this.loadLine = ev.line || '';
+          document.getElementById('load-banner-line').textContent = this.loadLine;
+          if (ev.elapsedMs != null) {
+            this.loadPhaseLabel = `Загрузка модели… ${(ev.elapsedMs / 1000).toFixed(1)} с`;
+            document.getElementById('load-banner-text').textContent = this.loadPhaseLabel;
+          }
           break;
-        case 'token': {
-          if (!this.currentRun || ev.id !== this.currentRun.id) break;
-          if (ev.channel === 'reasoning') this.currentReasoning += ev.text;
-          else this.currentText += ev.text;
-          this.scrollOut();
+
+        case 'load_done':
+          this.loadVisible = false;
+          document.getElementById('load-banner').hidden = true;
+          this.log('load', `модель загружена за ${ev.loadMs} мс`);
           break;
-        }
-        case 'run_done': {
-          this.lastRun = ev.result;
-          this.runLabel = 'готово · ' + Number(ev.result.tokPerSec).toFixed(1) + ' tok/s';
-          this.running = false;
-          const p = this.pending[ev.id];
-          if (p) { delete this.pending[ev.id]; p.resolve(ev.result); }
-          this.refreshResults();
-          this.refreshPanels();
+
+        case 'load_error':
+          this.loadVisible = false;
+          document.getElementById('load-banner').hidden = true;
+          this.showError('Не удалось загрузить модель: ' + (ev.error || 'неизвестная ошибка'));
+          this.log('error', 'load_error: ' + (ev.error || ''));
           break;
-        }
-        case 'run_error': {
-          this.err = ev.message || 'ошибка генерации';
-          this.runLabel = 'ошибка';
-          this.running = false;
-          this.lastRun = ev.result || this.lastRun;
-          const p = this.pending[ev.id];
-          if (p) { delete this.pending[ev.id]; p.reject(new Error(this.err)); }
-          this.refreshResults();
-          this.refreshPanels();
+
+        case 'unloaded':
+          this.log('unload', ev.message || 'модели выгружены');
           break;
-        }
+
+        case 'token':
+          this.onToken(ev);
+          break;
+
+        case 'message_done':
+          this.updateDone(ev.message, false);
+          if (ev.message && ev.message.meta) {
+            this.liveTps = Number(ev.message.meta.tokPerSec).toFixed(1) + ' tok/s';
+          }
+          this.log('done', `ответ готов${ev.message && ev.message.meta ? ' · ' + Number(ev.message.meta.tokPerSec).toFixed(1) + ' tok/s' : ''}`);
+          break;
+
+        case 'message_error':
+          this.updateDone(ev.message, true);
+          this.showError(ev.message && ev.message.error ? ev.message.error : 'ошибка генерации');
+          this.log('error', (ev.message && ev.message.error) || 'ошибка генерации');
+          this.liveTps = '—';
+          break;
+
+        case 'message_cancelled':
+          this.updateDone(ev.message, false);
+          this.log('cancel', (ev.message && ev.message.error) || 'генерация остановлена');
+          this.liveTps = '—';
+          break;
+
+        case 'history':
+          this.renderHistory(ev.messages || []);
+          this.log('history', 'история обновлена');
+          break;
+
+        case 'send_error':
+          this.showError(ev.message || 'не удалось отправить запрос');
+          if (ev.clientId && this.sent[ev.clientId]) {
+            if (!this.input) this.input = this.sent[ev.clientId].text;
+            delete this.sent[ev.clientId];
+          }
+          break;
+
+        case 'protocol_error':
+          this.showError(ev.message || 'ошибка протокола');
+          break;
+
+        case 'event':
+          if (ev.kind && ev.text) this.log(ev.kind, ev.text);
+          break;
+
         default:
           break;
       }
     },
 
-    collectJobResults(job) {
-      const rs = (job.result && job.result.results) || [];
-      if (!rs.length) return;
-      const kinds = new Set(rs.map((r) => r.kind));
-      if (kinds.has('ctx')) this.ctxSweep = rs.filter((r) => r.kind === 'ctx' && !r.error);
-      if (kinds.has('offload')) this.offloadSweep = rs.filter((r) => r.kind === 'offload' && !r.error);
-      setTimeout(() => this.redrawCharts(), 80);
+    updateOffline() {
+      const el = document.getElementById('offline-banner');
+      if (el) el.hidden = this.lmUp;
     },
 
-    pushJobLog(msg) {
-      if (!msg) return;
-      const line = String(msg).trim();
-      if (!line) return;
-      if (this.jobLog[this.jobLog.length - 1] === line) return;
-      this.jobLog.push(line);
-      if (this.jobLog.length > 200) this.jobLog = this.jobLog.slice(-200);
+    // ── chat rendering ──────────────────────────────────────
+
+    renderHistory(messages) {
+      const list = document.getElementById('message-list');
+      if (!list) return;
+      list.replaceChildren();
+      messages.forEach((m) => this.appendMessage(m, true));
+      this.toggleWelcome();
+      this.scrollToBottom();
     },
 
-    scrollOut() {
-      const el = document.getElementById('out-content');
-      if (el) el.scrollTop = el.scrollHeight;
-    },
+    appendMessage(msg) {
+      if (!msg || !msg.id) return;
+      if (document.getElementById('msg-' + msg.id)) return;
+      const list = document.getElementById('message-list');
+      if (!list) return;
+      const role = msg.role || 'assistant';
+      const status = msg.status || 'done';
+      const wrap = document.createElement('div');
+      wrap.id = 'msg-' + msg.id;
+      wrap.dataset.mid = msg.id;
+      wrap.className = `msg msg-${role} msg-status-${status}`;
+      if (status === 'generating') wrap.classList.add('msg-generating');
 
-    // ── model lifecycle ─────────────────────────────────────
-
-    loadKey() {
-      return `${this.model}|${this.ctx}|${this.gpu}`;
-    },
-
-    async ensureLoaded() {
-      const key = this.loadKey();
-      if (this._loadedKey === key && this._loadedIdent) {
-        return { identifier: this._loadedIdent, model: this.model };
+      const head = document.createElement('div');
+      head.className = 'msg-head';
+      const roleEl = document.createElement('span');
+      roleEl.className = 'msg-role';
+      roleEl.textContent = role === 'user' ? 'Вы' : 'Ассистент';
+      head.appendChild(roleEl);
+      if (role === 'assistant') {
+        const badge = document.createElement('span');
+        badge.className = statusClass(status);
+        badge.textContent = statusLabel(status);
+        head.appendChild(badge);
       }
-      const r = await fetch('/api/load', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: this.model,
-          context: Number(this.ctx),
-          gpu: this.gpu,
-          ttl: Number(this.ttl),
-        }),
-      }).then((x) => x.json());
-      if (!r.ok) throw new Error(r.error || 'не удалось загрузить модель');
-      this._loadedKey = key;
-      this._loadedIdent = r.identifier;
-      this.loadInfo = r.alreadyLoaded ? 'уже загружена' : `${r.loadMs} мс`;
-      this.loadLog = r.log || '';
-      await this.refreshState();
-      return { identifier: r.identifier, model: this.model };
+      const timeEl = document.createElement('span');
+      timeEl.className = 'msg-time';
+      timeEl.textContent = formatIso(msg.at);
+      head.appendChild(timeEl);
+      wrap.appendChild(head);
+
+      const content = document.createElement('div');
+      content.className = 'msg-content';
+      content.textContent = msg.content || '';
+      wrap.appendChild(content);
+
+      const details = document.createElement('details');
+      details.className = 'reasoning';
+      details.hidden = !msg.reasoning;
+      const summary = document.createElement('summary');
+      summary.textContent = 'размышления модели';
+      details.appendChild(summary);
+      const pre = document.createElement('pre');
+      pre.className = 'reasoning-text';
+      pre.textContent = msg.reasoning || '';
+      details.appendChild(pre);
+      wrap.appendChild(details);
+
+      const err = document.createElement('div');
+      err.className = 'msg-error';
+      err.hidden = !msg.error;
+      err.textContent = msg.error || '';
+      wrap.appendChild(err);
+
+      const meta = document.createElement('div');
+      meta.className = 'msg-meta';
+      meta.textContent = msg.meta ? metaLine(msg.meta) : '';
+      wrap.appendChild(meta);
+
+      list.appendChild(wrap);
+      this.toggleWelcome();
     },
 
-    async loadModel() {
-      if (this.running || this.busy) return;
-      this.running = true;
-      this.err = '';
-      this.loadInfo = 'загрузка…';
-      this.loadLog = '';
-      this.pushJobLog(`load ${this.model} · ctx ${this.ctx} · gpu ${this.gpu}`);
-      try {
-        const r = await fetch('/api/load', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            model: this.model,
-            context: Number(this.ctx),
-            gpu: this.gpu,
-            ttl: Number(this.ttl),
-          }),
-        }).then((x) => x.json());
-        if (!r.ok) throw new Error(r.error || 'load failed');
-        this._loadedKey = this.loadKey();
-        this._loadedIdent = r.identifier;
-        this.loadInfo = r.alreadyLoaded ? 'уже загружена · 0 мс' : `${r.loadMs} мс`;
-        this.loadLog = r.log || '';
-        this.pushJobLog(this.loadLog || this.loadInfo);
-        await this.refreshState();
-        this.refreshPanels();
-      } catch (e) {
-        this.err = e.message || String(e);
-        this.loadInfo = 'ошибка';
-        this.pushJobLog(this.err);
-      } finally {
-        this.running = false;
-      }
-    },
-
-    async unloadAll() {
-      if (this.running || this.busy) return;
-      this.running = true;
-      try {
-        const r = await fetch('/api/unload', { method: 'POST' }).then((x) => x.json());
-        this._loadedKey = null;
-        this._loadedIdent = null;
-        this.loadInfo = r.ok ? 'выгружено' : (r.error || 'ошибка');
-        this.pushJobLog('unload --all → ' + this.loadInfo);
-        await this.refreshState();
-        this.refreshPanels();
-      } catch (e) {
-        this.err = e.message || String(e);
-      } finally {
-        this.running = false;
-      }
-    },
-
-    // ── runs ────────────────────────────────────────────────
-
-    usePreset(name) {
-      this.prompt = PRESETS[name] || this.prompt;
-      this.setTab('chat');
-    },
-
-    async runPreset(name) {
-      this.prompt = PRESETS[name] || this.prompt;
-      return this.runOnce(name);
-    },
-
-    async runManual() {
-      return this.runOnce('manual');
-    },
-
-    async runThree() {
-      if (this.running) return;
-      try {
-        await this.runPreset('short');
-        await this.runPreset('medium');
-        await this.runPreset('long');
-      } catch (e) {
-        /* error is already surfaced in this.err */
-      }
-    },
-
-    async runOnce(name) {
-      if (this.running) throw new Error('дождитесь завершения текущего запроса');
-      this.running = true;
-      this.err = '';
-      this.currentText = '';
-      this.currentReasoning = '';
-      this.currentRun = null;
-      this.runLabel = 'загрузка модели…';
-      try {
-        const load = await this.ensureLoaded();
-        const id = 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-        this.currentRun = { id };
-        this.currentText = '';
-        this.currentReasoning = '';
-        this.runLabel = 'генерация…';
-        const done = new Promise((resolve, reject) => {
-          this.pending[id] = { resolve, reject };
-        });
-        this.send({
-          action: 'run',
-          id,
-          identifier: load.identifier,
-          model: this.model,
-          prompt: this.prompt,
-          promptName: name,
-          maxTokens: Number(this.maxTokens),
-          ctx: Number(this.ctx),
-          gpu: this.gpu,
-          think: this.think,
-        });
-        return await done;
-      } catch (e) {
-        this.err = e.message || String(e);
-        this.runLabel = 'ошибка';
-        this.running = false;
-        throw e;
-      } finally {
-        if (!this.currentRun) this.running = false;
-      }
-    },
-
-    // ── sweeps & boundaries ─────────────────────────────────
-
-    async postJob(url, body) {
-      const r = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      }).then((x) => x.json());
-      if (!r.jobId) throw new Error(r.error || 'не удалось создать задачу');
-      this.jobRunning = true;
-      this.jobLog = [];
-      this.job = null;
-      this.err = '';
-      this.pushJobLog('job ' + r.jobId);
-      return r.jobId;
-    },
-
-    async sweepContext() {
-      if (this.jobRunning) return;
-      const contexts = this.ctxList.map(Number).sort((a, b) => a - b);
-      if (!contexts.length) { this.err = 'выберите хотя бы один контекст'; return; }
-      try {
-        await this.postJob('/api/sweep/context', {
-          model: this.model,
-          contexts,
-          gpu: this.gpu,
-          prompt: this.prompt || '',
-          maxTokens: Number(this.maxTokens),
-        });
-      } catch (e) { this.err = e.message; this.jobRunning = false; }
-    },
-
-    async sweepOffload() {
-      if (this.jobRunning) return;
-      const ratios = this.ratioList.map(Number);
-      if (!ratios.length) { this.err = 'выберите хотя бы один режим'; return; }
-      try {
-        await this.postJob('/api/sweep/offload', {
-          model: this.model,
-          ratios,
-          ctx: Number(this.ctx),
-          maxTokens: Number(this.maxTokens),
-        });
-      } catch (e) { this.err = e.message; this.jobRunning = false; }
-    },
-
-    async boundaryContext() {
-      if (this.jobRunning) return;
-      const sizes = this.sizeList.map(Number).sort((a, b) => a - b);
-      try {
-        await this.postJob('/api/boundary/context', {
-          model: this.model,
-          ctx: Number(this.ctx),
-          sizes,
-        });
-      } catch (e) { this.err = e.message; this.jobRunning = false; }
-    },
-
-    async boundaryBigModel() {
-      if (this.jobRunning) return;
-      const big =
-        this.models.find((m) => /35b|32b|14b/i.test(m.key)) ||
-        this.models.find((m) => Number(m.sizeBytes) > 8e9) ||
-        this.models[0];
-      if (!big) { this.err = 'нет моделей'; return; }
-      try {
-        await this.postJob('/api/boundary/model', { model: big.key, ctx: 4096, gpu: 'max' });
-      } catch (e) { this.err = e.message; this.jobRunning = false; }
-    },
-
-    async clearResults() {
-      if (!confirm('Очистить все сохранённые замеры?')) return;
-      try {
-        await fetch('/api/results', { method: 'DELETE' });
-        this.results = [];
-        this.ctxSweep = [];
-        this.offloadSweep = [];
-        this.lastRun = null;
-        this.refreshPanels();
-        this.redrawCharts();
-      } catch (e) { this.err = e.message; }
-    },
-
-    // ── charts ──────────────────────────────────────────────
-
-    chartOptions() {
-      return {
-        responsive: true,
-        maintainAspectRatio: false,
-        animation: { duration: 250 },
-        plugins: { legend: { display: false } },
-        scales: {
-          x: { grid: { color: 'rgba(148,163,184,0.08)' }, ticks: { color: '#6f7f99', font: { size: 11 } } },
-          y: { grid: { color: 'rgba(148,163,184,0.08)' }, ticks: { color: '#6f7f99', font: { size: 11 } }, beginAtZero: true },
-        },
-      };
-    },
-
-    redrawCharts() {
-      if (this.tab !== 'sweeps' || !window.Chart) return;
-      this.drawCtxChart();
-      this.drawOffloadChart();
-    },
-
-    drawCtxChart() {
-      const el = document.getElementById('ctx-chart');
+    setStatus(id, status, label) {
+      const el = document.getElementById('msg-' + id);
       if (!el) return;
-      const rows = this.ctxSweep.slice().sort((a, b) => a.ctx - b.ctx);
-      if (this.charts.ctx) this.charts.ctx.destroy();
-      const base = this.chartOptions();
-      this.charts.ctx = new Chart(el, {
-        type: 'line',
-        data: {
-          labels: rows.map((r) => ctxLabel(r.ctx)),
-          datasets: [
-            {
-              label: 'tok/s',
-              data: rows.map((r) => Number(Number(r.tokPerSec).toFixed(1))),
-              borderColor: '#63e6be',
-              backgroundColor: 'rgba(99,230,190,0.12)',
-              pointBackgroundColor: '#63e6be',
-              fill: true,
-              tension: 0.32,
-              pointRadius: 3,
-              yAxisID: 'y',
-            },
-            {
-              label: 'VRAM, МБ',
-              data: rows.map((r) => Number(r.vramPeakMb)),
-              borderColor: '#60a5fa',
-              backgroundColor: 'rgba(96,165,250,0.08)',
-              borderDash: [5, 4],
-              pointRadius: 2,
-              fill: false,
-              tension: 0.28,
-              yAxisID: 'y1',
-            },
-          ],
-        },
-        options: {
-          ...base,
-          plugins: {
-            legend: { display: true, labels: { color: '#a9b6cc', boxWidth: 10, font: { size: 11 } } },
-          },
-          scales: {
-            ...base.scales,
-            y1: {
-              position: 'right',
-              beginAtZero: true,
-              grid: { drawOnChartArea: false },
-              ticks: { color: '#60a5fa', font: { size: 11 } },
-            },
-          },
-        },
+      ['queued', 'loading', 'generating', 'cancelled', 'error', 'done'].forEach((s) => {
+        el.classList.remove('msg-status-' + s);
+      });
+      el.classList.add('msg-status-' + status);
+      el.classList.toggle('msg-generating', status === 'generating');
+      const badge = el.querySelector('.msg-head .status');
+      if (badge) {
+        badge.className = statusClass(status);
+        badge.textContent = label || statusLabel(status);
+      }
+    },
+
+    updateDone(msg, isError) {
+      if (!msg || !msg.id) return;
+      if (!document.getElementById('msg-' + msg.id)) this.appendMessage(msg);
+      const el = document.getElementById('msg-' + msg.id);
+      if (!el) return;
+      this.setStatus(msg.id, msg.status || (isError ? 'error' : 'done'));
+      el.classList.remove('msg-generating');
+      const content = el.querySelector('.msg-content');
+      if (content) content.textContent = msg.content || '';
+      const details = el.querySelector('.reasoning');
+      const pre = el.querySelector('.reasoning-text');
+      if (details && pre) {
+        pre.textContent = msg.reasoning || '';
+        details.hidden = !msg.reasoning;
+      }
+      const err = el.querySelector('.msg-error');
+      if (err) {
+        err.hidden = !msg.error;
+        err.textContent = msg.error || '';
+      }
+      const meta = el.querySelector('.msg-meta');
+      if (meta) meta.textContent = msg.meta ? metaLine(msg.meta) : '';
+      this.toggleWelcome();
+      this.scrollIfNear();
+    },
+
+    onToken(ev) {
+      if (!ev.assistantId) return;
+      if (!document.getElementById('msg-' + ev.assistantId)) {
+        this.appendMessage({
+          id: ev.assistantId,
+          role: 'assistant',
+          content: '',
+          reasoning: '',
+          at: new Date().toISOString(),
+          status: 'generating',
+        });
+      }
+      const el = document.getElementById('msg-' + ev.assistantId);
+      if (!el) return;
+      this.setStatus(ev.assistantId, 'generating');
+      if (!this.liveStart) this.liveStart = Date.now();
+      let target;
+      if (ev.channel === 'reasoning') {
+        const details = el.querySelector('.reasoning');
+        const pre = el.querySelector('.reasoning-text');
+        if (details && pre) {
+          details.hidden = false;
+          pre.textContent += ev.text;
+        }
+      } else {
+        target = el.querySelector('.msg-content');
+        if (target) target.textContent += ev.text;
+        this.liveChars += (ev.text || '').length;
+        const sec = (Date.now() - this.liveStart) / 1000;
+        if (sec > 0.6) this.liveTps = '~' + (this.liveChars / 4 / sec).toFixed(1) + ' tok/s';
+      }
+      this.scrollIfNear();
+    },
+
+    toggleWelcome() {
+      const list = document.getElementById('message-list');
+      const w = document.getElementById('welcome');
+      if (w && list) w.hidden = list.children.length > 0;
+    },
+
+    scrollIfNear(force) {
+      const box = document.getElementById('messages');
+      if (!box) return;
+      const near = box.scrollHeight - box.scrollTop - box.clientHeight < 180;
+      if (force || near) box.scrollTop = box.scrollHeight;
+    },
+
+    scrollToBottom() {
+      const box = document.getElementById('messages');
+      if (box) box.scrollTop = box.scrollHeight;
+    },
+
+    // ── queue rendering ─────────────────────────────────────
+
+    renderQueue() {
+      const act = document.getElementById('queue-active');
+      const list = document.getElementById('queue-list');
+      if (!act || !list) return;
+      const a = this.queue.active;
+      act.replaceChildren();
+      if (!a) {
+        act.textContent = 'нет активной задачи';
+      } else {
+        const title = document.createElement('div');
+        title.className = 'q-title';
+        title.textContent = `${phaseText(a.phase)}${a.model ? ' · ' + a.model : ''}`;
+        act.appendChild(title);
+        const spinner = document.createElement('span');
+        spinner.className = 'spinner small';
+        act.appendChild(spinner);
+      }
+      list.replaceChildren();
+      (this.queue.pending || []).forEach((p) => {
+        const row = document.createElement('div');
+        row.className = 'queue-item';
+        const pos = document.createElement('span');
+        pos.className = 'q-pos';
+        pos.textContent = '#' + p.position;
+        const title = document.createElement('span');
+        title.className = 'q-title';
+        title.textContent =
+          p.kind === 'load'
+            ? 'загрузка ' + p.model
+            : p.kind === 'unload'
+              ? 'выгрузка моделей'
+              : (p.user && p.user.content ? p.user.content : 'запрос');
+        const rm = document.createElement('button');
+        rm.className = 'q-remove';
+        rm.title = 'убрать из очереди';
+        rm.textContent = '×';
+        rm.addEventListener('click', () => this.cancelById(p.assistantId || p.id));
+        row.appendChild(pos);
+        row.appendChild(title);
+        row.appendChild(rm);
+        list.appendChild(row);
       });
     },
 
-    drawOffloadChart() {
-      const el = document.getElementById('offload-chart');
-      if (!el) return;
-      const rows = this.offloadSweep.slice();
-      const order = { off: 0, '0': 0, '0.25': 1, '0.5': 2, '0.75': 3, '1': 4, max: 5 };
-      rows.sort((a, b) => (order[a.gpu] || 0) - (order[b.gpu] || 0));
-      if (this.charts.off) this.charts.off.destroy();
-      this.charts.off = new Chart(el, {
-        type: 'bar',
-        data: {
-          labels: rows.map((r) => (r.gpu === 'max' ? '100%' : r.gpu === 'off' ? 'CPU' : Math.round(Number(r.gpu) * 100) + '%')),
-          datasets: [
-            {
-              label: 'tok/s',
-              data: rows.map((r) => Number(Number(r.tokPerSec).toFixed(1))),
-              backgroundColor: 'rgba(96,165,250,0.55)',
-              borderColor: '#60a5fa',
-              borderWidth: 1,
-              borderRadius: 6,
-              yAxisID: 'y',
-            },
-            {
-              type: 'line',
-              label: 'TTFT, мс',
-              data: rows.map((r) => Number(r.ttftMs)),
-              borderColor: '#fb7185',
-              backgroundColor: 'rgba(251,113,133,0.08)',
-              pointBackgroundColor: '#fb7185',
-              tension: 0.3,
-              pointRadius: 3,
-              yAxisID: 'y1',
-            },
-          ],
-        },
-        options: {
-          ...this.chartOptions(),
-          plugins: {
-            legend: { display: true, labels: { color: '#a9b6cc', boxWidth: 10, font: { size: 11 } } },
-          },
-          scales: {
-            ...this.chartOptions().scales,
-            y1: {
-              position: 'right',
-              beginAtZero: true,
-              grid: { drawOnChartArea: false },
-              ticks: { color: '#fb7185', font: { size: 11 } },
-            },
-          },
-        },
+    applyQueueStatuses() {
+      const a = this.queue.active;
+      if (a) {
+        this.hasActive = true;
+        this.activeAssistantId = a.assistantId || null;
+        if (a.assistantId) {
+          const status = a.phase === 'generating' ? 'generating' : a.phase === 'queued' ? 'queued' : 'loading';
+          this.setStatus(a.assistantId, status);
+        }
+      } else {
+        this.hasActive = false;
+        this.activeAssistantId = null;
+        this.liveStart = 0;
+      }
+      (this.queue.pending || []).forEach((p) => {
+        if (p.assistantId) this.setStatus(p.assistantId, 'queued', 'в очереди #' + p.position);
       });
+    },
+
+    // ── actions ─────────────────────────────────────────────
+
+    send() {
+      const text = (this.input || '').trim();
+      if (!text) return;
+      if (this.sendText(text)) this.input = '';
+    },
+
+    sendText(text, opts = {}) {
+      if (!this.wsOk) { this.showError('Нет соединения с сервером'); return false; }
+      if (!this.lmUp) { this.showError('LM Studio не запущен'); return false; }
+      const clientId = 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      this.sent[clientId] = { text };
+      const ok = this.sendWs({
+        action: 'send',
+        clientId,
+        message: text,
+        model: this.model,
+        ctx: Number(this.ctx),
+        gpu: this.gpu,
+        maxTokens: Number(this.maxTokens),
+        think: !!this.think,
+        simulate: !!opts.simulate,
+      });
+      if (ok) this.log('send', text.slice(0, 80));
+      return ok;
+    },
+
+    loadModel() {
+      if (!this.model) { this.showError('Выберите модель'); return; }
+      this.sendWs({ action: 'load', model: this.model, ctx: Number(this.ctx), gpu: this.gpu });
+      this.log('load', 'загрузка поставлена в очередь');
+    },
+
+    unloadModel() {
+      this.sendWs({ action: 'unload' });
+      this.log('unload', 'выгрузка поставлена в очередь');
+    },
+
+    cancelActive() {
+      const a = this.queue.active;
+      if (!a) return;
+      this.cancelById(a.assistantId || a.id);
+    },
+
+    cancelById(id) {
+      if (!id) return;
+      this.sendWs({ action: 'cancel', assistantId: id });
+      this.log('cancel', 'запрошена остановка');
+    },
+
+    clearChat() {
+      if (!confirm('Очистить историю и остановить текущую генерацию?')) return;
+      this.sendWs({ action: 'clear' });
+      this.log('clear', 'история очищается');
+    },
+
+    useSuggestion(text) {
+      this.input = text;
+      const input = document.getElementById('input');
+      if (input) input.focus();
+    },
+
+    testMissing() {
+      this.sendWs({ action: 'load', model: 'no/such-model', ctx: 4096, gpu: 'max' });
+      this.log('test', 'проверка: модель не найдена');
+    },
+
+    testCrash() {
+      this.sendText(
+        'Напиши подробный рассказ на 400 слов о том, как локальная LLM работает без интернета.',
+        { simulate: true }
+      );
+      this.log('test', 'проверка: сбой генерации через ~1 с');
+    },
+
+    simulateLeave() {
+      if (this.queue.active) {
+        this.leaving = true;
+        this.log('leave', 'закрываю WebSocket — сервер должен остановить генерацию');
+        if (this.ws) this.ws.close();
+        return;
+      }
+      const ok = this.sendText(
+        'Напиши подробный рассказ на 500 слов о локальных LLM и их преимуществах.'
+      );
+      if (ok) {
+        this.log('leave', 'запускаю длинный ответ и закрою соединение через 0.9 с');
+        setTimeout(() => {
+          if (this.ws) {
+            this.leaving = true;
+            this.ws.close();
+          }
+        }, 900);
+      }
+    },
+
+    checkHealth() {
+      fetch('/api/health')
+        .then((r) => r.json())
+        .then(() => this.log('health', this.lmUp ? 'LM Studio доступен' : 'LM Studio недоступен'))
+        .catch(() => this.log('health', 'сервер приложения недоступен'));
+    },
+
+    showError(msg) {
+      const banner = document.getElementById('error-banner');
+      const text = document.getElementById('error-text');
+      if (!banner || !text) return;
+      text.textContent = msg;
+      banner.hidden = false;
+      clearTimeout(this.errorTimer);
+      this.errorTimer = setTimeout(() => { banner.hidden = true; }, 12000);
+    },
+
+    hideError() {
+      const banner = document.getElementById('error-banner');
+      if (banner) banner.hidden = true;
+    },
+
+    log(kind, text) {
+      const el = document.getElementById('lifecycle');
+      if (!el) return;
+      const time = new Date().toLocaleTimeString('ru-RU', { hour12: false });
+      el.textContent += `[${time}] ${kind}: ${text}\n`;
+      const lines = el.textContent.split('\n');
+      if (lines.length > 220) el.textContent = lines.slice(-220).join('\n');
+      el.scrollTop = el.scrollHeight;
     },
 
     // ── computed ────────────────────────────────────────────
-
-    get vramPct() {
-      const t = Number(this.hw.vramTotalMb || 0);
-      return t ? Math.min(100, (Number(this.hw.vramUsedMb || 0) / t) * 100) : 0;
-    },
-
-    get ramPct() {
-      const t = Number(this.hw.ramTotalMb || 0);
-      return t ? Math.min(100, (Number(this.hw.ramUsedMb || 0) / t) * 100) : 0;
-    },
-
-    get vramLabel() {
-      const u = Number(this.hw.vramUsedMb || 0);
-      const t = Number(this.hw.vramTotalMb || 0);
-      if (!t) return 'VRAM —';
-      return `VRAM ${(u / 1024).toFixed(1)} / ${(t / 1024).toFixed(0)} GiB`;
-    },
-
-    get ramValue() {
-      const u = Number(this.hw.ramUsedMb || 0);
-      const t = Number(this.hw.ramTotalMb || 0);
-      return t ? `${(u / 1024).toFixed(1)} / ${(t / 1024).toFixed(0)} GiB` : '—';
-    },
-
-    get ramSub() {
-      return this.hw.cpuName ? `${this.hw.cpuName} · ${this.hw.threads} потоков` : '—';
-    },
-
-    get ramLabel() {
-      const u = Number(this.hw.ramUsedMb || 0);
-      const t = Number(this.hw.ramTotalMb || 0);
-      return t ? `RAM ${(u / 1024).toFixed(1)} / ${(t / 1024).toFixed(0)} GiB` : 'RAM —';
-    },
-
-    get hwGpuShort() {
-      const raw = String(this.hw.gpuName || 'GPU');
-      const m = raw.match(/Radeon\s+([^/\]]+)/i);
-      if (m) return m[1].trim();
-      return raw.replace(/\(rev.*?\)/i, '').replace(/^.*?\]\s*/, '').trim();
-    },
 
     get lmLabel() {
       return this.lmUp ? 'LM Studio online' : 'LM Studio offline';
     },
 
-    get wsLabel() {
-      return this.wsOk ? 'live' : 'нет связи';
+    get modelPill() {
+      const l = this.loaded[0];
+      if (!l) return 'модель не загружена';
+      return `${shortModel(l.modelKey)} · ${ctxLabel(l.contextLength)}`;
     },
 
-    get busyLabel() {
-      if (this.running) return 'generating';
-      if (this.jobRunning) return 'job';
-      return this.busy ? 'busy' : 'idle';
+    get queuePill() {
+      if (this.queue.active) return this.queue.active.assistantId ? 'генерирует' : 'загрузка';
+      const n = (this.queue.pending || []).length;
+      return n ? `очередь: ${n}` : 'очередь пуста';
     },
 
-    get loadedModelLabel() {
+    get loadedLabel() {
       const l = this.loaded[0];
       if (!l) return 'не загружена';
       const m = this.models.find((x) => x.key === l.modelKey);
@@ -720,63 +630,94 @@ function lab() {
       return `${short} · ctx ${ctxLabel(l.contextLength)} · ${l.status}`;
     },
 
-    get lastTokLabel() {
-      const r = this.lastRun || (this.results.length ? this.results[0] : null);
-      return r ? `${Number(r.tokPerSec).toFixed(1)} tok/s` : '—';
+    get vramLabel() {
+      const u = Number(this.hardware.vramUsedMb || 0);
+      const t = Number(this.hardware.vramTotalMb || 0);
+      return t ? `VRAM ${(u / 1024).toFixed(1)} / ${(t / 1024).toFixed(0)} GiB` : 'VRAM —';
     },
 
-    get lastTtftLabel() {
-      const r = this.lastRun || (this.results.length ? this.results[0] : null);
-      if (!r) return '—';
-      return `TTFT ${r.ttftMs} мс · ${r.completionTokens} токенов`;
+    get ramLabel() {
+      const u = Number(this.hardware.ramUsedMb || 0);
+      const t = Number(this.hardware.ramTotalMb || 0);
+      return t ? `RAM ${(u / 1024).toFixed(1)} / ${(t / 1024).toFixed(0)} GiB` : 'RAM —';
     },
 
-    get totalRunsLabel() {
-      return String(this.results.length);
-    },
-
-    get bestTokLabel() {
-      const xs = this.results.filter((r) => Number(r.tokPerSec) > 0 && Number(r.completionTokens) >= 32);
-      if (!xs.length) return '—';
-      return Number(Math.max(...xs.map((r) => Number(r.tokPerSec)))).toFixed(1);
-    },
-
-    get failuresLabel() {
-      return String(this.results.filter((r) => r.error).length);
-    },
-
-    get boundaryCtxLabel() {
-      const xs = this.results.filter((r) => !r.error && Number(r.ctx) > 0);
-      if (!xs.length) return '—';
-      return ctxLabel(Math.max(...xs.map((r) => Number(r.ctx))));
-    },
-
-    get boundarySummary() {
-      if (!this.results.length) {
-        return 'Запусти свип контекста и тест большой модели, чтобы увидеть реальную границу.';
-      }
-      const ok = this.results.filter((r) => !r.error);
-      const fails = this.results.length - ok.length;
-      const solid = ok.filter((r) => Number(r.completionTokens) >= 32);
-      const best = solid.length ? Math.max(...solid.map((r) => Number(r.tokPerSec))) : 0;
-      const maxCtx = ok.length ? Math.max(...ok.map((r) => Number(r.ctx))) : 0;
-      return `Лучший результат ${best.toFixed(1)} tok/s, максимум ${ctxLabel(maxCtx)} контекста, отказов: ${fails}.`;
-    },
-
-    get jobStatus() {
-      if (!this.job) return 'нет активной задачи';
-      const pct = Math.round(Number(this.job.progress || 0) * 100);
-      return `${this.job.status} · ${pct}% · ${this.job.message || ''}`;
-    },
-
-    get jobLogText() {
-      return this.jobLog.length ? this.jobLog.join('\n') : 'лог появится здесь';
+    get connLabel() {
+      return this.wsOk ? 'live' : 'переподключение…';
     },
   };
 }
 
-window.lab = lab;
+function shortModel(key) {
+  return String(key || '')
+    .replace(/^qwen\//, '')
+    .replace(/^lmstudio-community\//, '');
+}
 
+function ctxLabel(n) {
+  n = Number(n);
+  return n >= 1024 ? Math.round(n / 1024) + 'k' : String(n);
+}
+
+const STATUS_LABEL = {
+  done: 'готово',
+  queued: 'в очереди',
+  loading: 'загружаю модель',
+  generating: 'генерирует',
+  cancelling: 'останавливаю',
+  cancelled: 'остановлено',
+  error: 'ошибка',
+};
+
+function statusLabel(s) {
+  return STATUS_LABEL[s] || s;
+}
+
+function statusClass(s) {
+  return 'status status-' + s;
+}
+
+function phaseText(p) {
+  switch (p) {
+    case 'unload': return 'выгружаю предыдущую модель';
+    case 'load': return 'загружаю модель';
+    case 'generating': return 'генерирую';
+    case 'cancelling': return 'останавливаю';
+    case 'queued': return 'ожидает';
+    default: return p || 'ожидает';
+  }
+}
+
+function formatIso(iso) {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString('ru-RU', { hour12: false });
+}
+
+function metaLine(m) {
+  const parts = [];
+  if (m.ttftMs) parts.push(`TTFT ${m.ttftMs} мс`);
+  if (m.tokPerSec) parts.push(Number(m.tokPerSec).toFixed(1) + ' tok/s');
+  if (m.promptTokens || m.completionTokens) parts.push(`${m.promptTokens}+${m.completionTokens} токенов`);
+  if (m.loadMs) parts.push(`загрузка ${m.loadMs} мс`);
+  if (m.note) parts.push(m.note);
+  return parts.join(' · ');
+}
+
+window.ui = ui;
 document.addEventListener('alpine:init', () => {
-  Alpine.data('lab', lab);
+  Alpine.data('ui', ui);
+});
+
+window.addEventListener('error', (e) => {
+  const box = document.createElement('div');
+  box.className = 'js-error';
+  box.textContent = 'JS error: ' + (e.message || e.error || 'unknown');
+  document.body.appendChild(box);
+});
+window.addEventListener('unhandledrejection', (e) => {
+  const box = document.createElement('div');
+  box.className = 'js-error';
+  box.textContent = 'JS rejection: ' + (e.reason && (e.reason.message || e.reason));
+  document.body.appendChild(box);
 });

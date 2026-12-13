@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module Day26.Config
+module Day27.Config
   ( Config (..)
   , loadConfig
   ) where
@@ -16,7 +16,7 @@ data Config = Config
   { cfgLmUrl :: Text
   , cfgLmsBin :: FilePath
   , cfgPort :: Int
-  , cfgResultsFile :: FilePath
+  , cfgChatFile :: FilePath
   , cfgWebDir :: FilePath
   }
   deriving (Show)
@@ -26,13 +26,13 @@ loadConfig = do
   home <- getHomeDirectory
   lmUrl <- maybe "http://127.0.0.1:1234" T.pack <$> lookupEnv "LMSTUDIO_URL"
   lmsBin <- fromMaybe (home <> "/.lmstudio/bin/lms") <$> lookupEnv "LMS_BIN"
-  portEnv <- lookupEnv "DAY26_PORT"
-  resultsEnv <- lookupEnv "DAY26_RESULTS"
+  portEnv <- lookupEnv "DAY27_PORT"
+  chatEnv <- lookupEnv "DAY27_CHAT"
   pure
     Config
       { cfgLmUrl = lmUrl
       , cfgLmsBin = lmsBin
-      , cfgPort = fromMaybe 8260 (portEnv >>= readMaybe)
-      , cfgResultsFile = fromMaybe "results/results.json" resultsEnv
+      , cfgPort = fromMaybe 8270 (portEnv >>= readMaybe)
+      , cfgChatFile = fromMaybe "data/chat.json" chatEnv
       , cfgWebDir = "web"
       }

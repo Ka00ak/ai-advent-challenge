@@ -1,12 +1,13 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module Day26.LMStudio
+module Day27.LMStudio
   ( LmClient (..)
   , ChatStats (..)
   , LmHttpError (..)
   , newLmClient
   , lmHealthy
   , chatStream
+  , chatStreamMessages
   , chatOnce
   ) where
 
@@ -21,7 +22,8 @@ import Data.Text.Encoding (decodeUtf8With, encodeUtf8)
 import Data.Text.Encoding.Error (lenientDecode)
 import Data.Word (Word64)
 import qualified Data.ByteString as BS
-import Day26.Config (Config (..))
+import Day27.Config (Config (..))
+import Day27.Types (ChatTurn (..))
 import GHC.Clock (getMonotonicTimeNSec)
 import Network.HTTP.Client
 import Network.HTTP.Types.Status (statusCode)
@@ -46,6 +48,7 @@ data ChatStats = ChatStats
   , csTtftMs :: Int
   , csTotalMs :: Int
   , csText :: Text
+  , csReasoning :: Text
   }
   deriving (Show)
 
@@ -76,32 +79,32 @@ lmHealthy lc = do
       IO (Either HttpException Bool)
   pure (either (const False) id r)
 
--- | Stream an OpenAI-compatible chat completion. The callback receives
--- @("content" | "reasoning", chunkText)@.
-chatStream ::
+-- | Stream an OpenAI-compatible chat completion for a full message list.
+-- The callback receives @("content" | "reasoning", chunkText)@.
+chatStreamMessages ::
   LmClient ->
   Text ->
-  Text ->
+  [ChatTurn] ->
   Int ->
+  Double ->
   (Text -> Text -> IO ()) ->
   IO ChatStats
-chatStream lc model prompt maxTokens onToken = do
+chatStreamMessages lc model turns maxTokens temperature onToken = do
   t0 <- getMonotonicTimeNSec
   parsed <- parseRequest (T.unpack (lcBase lc) <> "/v1/chat/completions")
   firstTok <- newIORef Nothing
   usageRef <- newIORef (0, 0, 0)
   textRef <- newIORef ""
+  reasonRef <- newIORef ""
   let payload =
         object
           [ "model" .= model
           , "messages"
-              .= [ object
-                     [ "role" .= ("user" :: Text)
-                     , "content" .= prompt
-                     ]
-                 ]
+              .= map
+                (\t -> object ["role" .= turnRole t, "content" .= turnContent t])
+                turns
           , "max_tokens" .= maxTokens
-          , "temperature" .= (0.2 :: Double)
+          , "temperature" .= temperature
           , "stream" .= True
           , "stream_options" .= object ["include_usage" .= True]
           ]
@@ -125,11 +128,19 @@ chatStream lc model prompt maxTokens onToken = do
               (decodeUtf8With lenientDecode errBody)
           )
       else do
-        consumeBody t0 firstTok usageRef textRef onToken (responseBody res)
+        consumeBody
+          t0
+          firstTok
+          usageRef
+          textRef
+          reasonRef
+          onToken
+          (responseBody res)
         totalMs <- msSince t0
         ttft <- fromMaybe totalMs <$> readIORef firstTok
         (p, c, r) <- readIORef usageRef
         txt <- readIORef textRef
+        reasoning <- readIORef reasonRef
         pure
           ChatStats
             { csPromptTokens = p
@@ -138,6 +149,7 @@ chatStream lc model prompt maxTokens onToken = do
             , csTtftMs = ttft
             , csTotalMs = totalMs
             , csText = txt
+            , csReasoning = reasoning
             }
 
 consumeBody ::
@@ -145,18 +157,21 @@ consumeBody ::
   IORef (Maybe Int) ->
   IORef (Int, Int, Int) ->
   IORef Text ->
+  IORef Text ->
   (Text -> Text -> IO ()) ->
   BodyReader ->
   IO ()
-consumeBody t0 firstTok usageRef textRef onToken body = go BS.empty
+consumeBody t0 firstTok usageRef textRef reasonRef onToken body = go BS.empty
   where
     emit channel txt = do
       when (not (T.null txt)) $ do
         ms <- msSince t0
         first <- readIORef firstTok
         when (isNothing first) $ writeIORef firstTok (Just ms)
-        when (channel == "content") $
-          modifyIORef' textRef (<> txt)
+        case channel of
+          "content" -> modifyIORef' textRef (<> txt)
+          "reasoning" -> modifyIORef' reasonRef (<> txt)
+          _ -> pure ()
         onToken channel txt
 
     handleLine raw =
@@ -209,6 +224,16 @@ readAll body = go BS.empty
     go acc = do
       chunk <- brRead body
       if BS.null chunk then pure acc else go (acc <> chunk)
+
+chatStream :: LmClient -> Text -> Text -> Int -> (Text -> Text -> IO ()) -> IO ChatStats
+chatStream lc model prompt maxTokens onToken =
+  chatStreamMessages
+    lc
+    model
+    [ChatTurn "user" prompt]
+    maxTokens
+    0.2
+    onToken
 
 chatOnce :: LmClient -> Text -> Text -> Int -> IO ChatStats
 chatOnce lc model prompt maxTokens =

@@ -2,6 +2,5 @@ dist-newstyle/
 cabal.project.local
 *.hi
 *.o
-results/*.json
-results/*.csv
-!results/day26-results.csv
+data/*.json
+!data/.gitkeep

@@ -1,22 +1,22 @@
 cabal-version:      2.4
-name:               day26
+name:               day27
 version:            0.1.0.0
-synopsis:           Day 26 - local LLM budget lab (LM Studio + Haskell)
+synopsis:           Day 27 - local LLM chat with lifecycle and failures
 build-type:         Simple
 
-executable day26
+executable day27
   main-is:          Main.hs
   hs-source-dirs:   app, src
-  other-modules:    Day26.Types
-                    Day26.Config
-                    Day26.Process
-                    Day26.Lms
-                    Day26.LMStudio
-                    Day26.Hardware
-                    Day26.Store
-                    Day26.Jobs
-                    Day26.Page
-                    Day26.Web
+  other-modules:    Day27.Types
+                    Day27.Config
+                    Day27.Process
+                    Day27.Lms
+                    Day27.LMStudio
+                    Day27.Hardware
+                    Day27.ChatStore
+                    Day27.Queue
+                    Day27.Page
+                    Day27.Web
   build-depends:    base >=4.17 && <5
                   , aeson
                   , async

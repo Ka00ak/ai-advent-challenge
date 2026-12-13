@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module Day26.Hardware
+module Day27.Hardware
   ( detectGpu
   , sampleHardware
   , withPeaks
@@ -17,7 +17,7 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
-import Day26.Types (GpuPaths (..), Hardware (..), maxHardware)
+import Day27.Types (GpuPaths (..), Hardware (..), maxHardware)
 import GHC.Conc (getNumProcessors)
 import System.Directory (doesFileExist, listDirectory)
 import System.FilePath ((</>))

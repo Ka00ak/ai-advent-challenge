@@ -1,11 +1,13 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module Day26.Types
+module Day27.Types
   ( ModelInfo (..)
   , LoadInfo (..)
-  , RunResult (..)
   , Hardware (..)
   , GpuPaths (..)
+  , ChatMessage (..)
+  , ChatMeta (..)
+  , ChatTurn (..)
   , maxHardware
   , pct
   ) where
@@ -28,7 +30,7 @@ data ModelInfo = ModelInfo
   , mCtxLoaded :: Maybe Int
   , mIdentifier :: Maybe Text
   }
-  deriving (Show)
+  deriving (Show, Eq)
 
 instance ToJSON ModelInfo where
   toJSON m =
@@ -46,7 +48,6 @@ instance ToJSON ModelInfo where
       , "identifier" .= mIdentifier m
       ]
 
--- | Result of one @lms load@ invocation.
 data LoadInfo = LoadInfo
   { liOk :: Bool
   , liMs :: Int
@@ -70,76 +71,92 @@ instance ToJSON LoadInfo where
       , "log" .= liLog l
       ]
 
--- | One measured request / sweep point / boundary attempt.
-data RunResult = RunResult
-  { rrId :: Text
-  , rrAt :: UTCTime
-  , rrKind :: Text
-  , rrModel :: Text
-  , rrQuant :: Text
-  , rrCtx :: Int
-  , rrGpu :: Text
-  , rrPromptName :: Text
-  , rrPromptTokens :: Int
-  , rrCompletionTokens :: Int
-  , rrReasoningTokens :: Int
-  , rrTtftMs :: Int
-  , rrTotalMs :: Int
-  , rrTokPerSec :: Double
-  , rrVramPeakMb :: Int
-  , rrRamPeakMb :: Int
-  , rrLoadMs :: Int
-  , rrNote :: Text
-  , rrError :: Maybe Text
+-- | One persisted chat message.
+data ChatMessage = ChatMessage
+  { msgId :: Text
+  , msgRole :: Text
+  , msgContent :: Text
+  , msgReasoning :: Text
+  , msgAt :: UTCTime
+  , msgStatus :: Text
+  , msgError :: Maybe Text
+  , msgMeta :: Maybe ChatMeta
+  }
+  deriving (Show, Eq)
+
+instance ToJSON ChatMessage where
+  toJSON m =
+    object
+      [ "id" .= msgId m
+      , "role" .= msgRole m
+      , "content" .= msgContent m
+      , "reasoning" .= msgReasoning m
+      , "at" .= msgAt m
+      , "status" .= msgStatus m
+      , "error" .= msgError m
+      , "meta" .= msgMeta m
+      ]
+
+instance FromJSON ChatMessage where
+  parseJSON = withObject "ChatMessage" $ \o ->
+    ChatMessage
+      <$> o .: "id"
+      <*> o .: "role"
+      <*> o .:? "content" .!= ""
+      <*> o .:? "reasoning" .!= ""
+      <*> o .: "at"
+      <*> o .:? "status" .!= "done"
+      <*> o .:? "error"
+      <*> o .:? "meta"
+
+data ChatMeta = ChatMeta
+  { metaModel :: Text
+  , metaCtx :: Int
+  , metaTtftMs :: Int
+  , metaTotalMs :: Int
+  , metaTokPerSec :: Double
+  , metaPromptTokens :: Int
+  , metaCompletionTokens :: Int
+  , metaLoadMs :: Int
+  , metaNote :: Text
+  }
+  deriving (Show, Eq)
+
+instance ToJSON ChatMeta where
+  toJSON m =
+    object
+      [ "model" .= metaModel m
+      , "ctx" .= metaCtx m
+      , "ttftMs" .= metaTtftMs m
+      , "totalMs" .= metaTotalMs m
+      , "tokPerSec" .= metaTokPerSec m
+      , "promptTokens" .= metaPromptTokens m
+      , "completionTokens" .= metaCompletionTokens m
+      , "loadMs" .= metaLoadMs m
+      , "note" .= metaNote m
+      ]
+
+instance FromJSON ChatMeta where
+  parseJSON = withObject "ChatMeta" $ \o ->
+    ChatMeta
+      <$> o .:? "model" .!= ""
+      <*> o .:? "ctx" .!= 0
+      <*> o .:? "ttftMs" .!= 0
+      <*> o .:? "totalMs" .!= 0
+      <*> o .:? "tokPerSec" .!= 0
+      <*> o .:? "promptTokens" .!= 0
+      <*> o .:? "completionTokens" .!= 0
+      <*> o .:? "loadMs" .!= 0
+      <*> o .:? "note" .!= ""
+
+data ChatTurn = ChatTurn
+  { turnRole :: Text
+  , turnContent :: Text
   }
   deriving (Show)
 
-instance ToJSON RunResult where
-  toJSON r =
-    object
-      [ "id" .= rrId r
-      , "at" .= rrAt r
-      , "kind" .= rrKind r
-      , "model" .= rrModel r
-      , "quant" .= rrQuant r
-      , "ctx" .= rrCtx r
-      , "gpu" .= rrGpu r
-      , "promptName" .= rrPromptName r
-      , "promptTokens" .= rrPromptTokens r
-      , "completionTokens" .= rrCompletionTokens r
-      , "reasoningTokens" .= rrReasoningTokens r
-      , "ttftMs" .= rrTtftMs r
-      , "totalMs" .= rrTotalMs r
-      , "tokPerSec" .= rrTokPerSec r
-      , "vramPeakMb" .= rrVramPeakMb r
-      , "ramPeakMb" .= rrRamPeakMb r
-      , "loadMs" .= rrLoadMs r
-      , "note" .= rrNote r
-      , "error" .= rrError r
-      ]
-
-instance FromJSON RunResult where
-  parseJSON = withObject "RunResult" $ \o ->
-    RunResult
-      <$> o .: "id"
-      <*> o .: "at"
-      <*> o .: "kind"
-      <*> o .: "model"
-      <*> o .: "quant"
-      <*> o .: "ctx"
-      <*> o .: "gpu"
-      <*> o .: "promptName"
-      <*> o .: "promptTokens"
-      <*> o .: "completionTokens"
-      <*> o .:? "reasoningTokens" .!= 0
-      <*> o .: "ttftMs"
-      <*> o .: "totalMs"
-      <*> o .: "tokPerSec"
-      <*> o .: "vramPeakMb"
-      <*> o .: "ramPeakMb"
-      <*> o .:? "loadMs" .!= 0
-      <*> o .:? "note" .!= ""
-      <*> o .:? "error"
+instance ToJSON ChatTurn where
+  toJSON t = object ["role" .= turnRole t, "content" .= turnContent t]
 
 data Hardware = Hardware
   { hwGpuName :: Text
