@@ -29,5 +29,5 @@
 | [25](./25) | 04.12.2026 | Rust, Web | `cd 25 && cargo run` |
 | [26](./26) | 07.12.2026 | Haskell, Scotty, LM Studio | `cd 26 && cabal run day26` |
 | [27](./27) | 08.12.2026 | Haskell, Scotty, LM Studio | `cd 27 && cabal run day27` |
-| [28](./28) | 11.12.2026 | Haskell, Scotty, LM Studio | `cd 28 && cabal run day28` |
-| [29](./29) | 14.12.2026 | Haskell, Scotty, LM Studio | `cd 29 && cabal run day29` |
+| [28](./28) | 09.12.2026 | Haskell, Scotty, LM Studio | `cd 28 && cabal run day28` |
+| [29](./29) | 10.12.2026 | Haskell, Scotty, LM Studio | `cd 29 && cabal run day29` |
