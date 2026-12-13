@@ -1,0 +1,41 @@
+cabal-version:      2.4
+name:               day27
+version:            0.1.0.0
+synopsis:           Day 27 - local LLM chat with lifecycle and failures
+build-type:         Simple
+
+executable day27
+  main-is:          Main.hs
+  hs-source-dirs:   app, src
+  other-modules:    Day27.Types
+                    Day27.Config
+                    Day27.Process
+                    Day27.Lms
+                    Day27.LMStudio
+                    Day27.Hardware
+                    Day27.ChatStore
+                    Day27.Queue
+                    Day27.Page
+                    Day27.Web
+  build-depends:    base >=4.17 && <5
+                  , aeson
+                  , async
+                  , bytestring
+                  , containers
+                  , directory
+                  , filepath
+                  , http-client
+                  , http-types
+                  , lucid
+                  , network
+                  , process
+                  , scotty
+                  , stm
+                  , text
+                  , time
+                  , wai
+                  , wai-websockets
+                  , warp
+                  , websockets
+  default-language: Haskell2010
+  ghc-options:      -Wall -threaded -rtsopts "-with-rtsopts=-N"
