@@ -284,3 +284,9 @@ HTTP API: `GET /api/health`, `/api/models`, `/api/plan`, `/api/bench`,
   вариантами. Это сделано специально для чистых замеров памяти.
 - Импорт квантований создаёт hard links в `~/.lmstudio/models/day29/`; это
   меняет локальный каталог LM Studio, но не сами файлы модели.
+
+## Result
+
+https://github.com/user-attachments/assets/48e433ff-c821-4800-80bf-e8e71ef7bb90
+
+https://github.com/user-attachments/assets/69cf74ab-be1b-405c-ac1f-ef545e5aaf4a
