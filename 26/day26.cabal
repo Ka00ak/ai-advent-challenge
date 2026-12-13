@@ -1,0 +1,41 @@
+cabal-version:      2.4
+name:               day26
+version:            0.1.0.0
+synopsis:           Day 26 - local LLM budget lab (LM Studio + Haskell)
+build-type:         Simple
+
+executable day26
+  main-is:          Main.hs
+  hs-source-dirs:   app, src
+  other-modules:    Day26.Types
+                    Day26.Config
+                    Day26.Process
+                    Day26.Lms
+                    Day26.LMStudio
+                    Day26.Hardware
+                    Day26.Store
+                    Day26.Jobs
+                    Day26.Page
+                    Day26.Web
+  build-depends:    base >=4.17 && <5
+                  , aeson
+                  , async
+                  , bytestring
+                  , containers
+                  , directory
+                  , filepath
+                  , http-client
+                  , http-types
+                  , lucid
+                  , network
+                  , process
+                  , scotty
+                  , stm
+                  , text
+                  , time
+                  , wai
+                  , wai-websockets
+                  , warp
+                  , websockets
+  default-language: Haskell2010
+  ghc-options:      -Wall -threaded -rtsopts "-with-rtsopts=-N"

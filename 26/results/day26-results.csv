@@ -1,0 +1,15 @@
+time,kind,model,quant,ctx,gpu,prompt,prompt_tokens,completion_tokens,reasoning_tokens,ttft_ms,total_ms,tok_per_sec,vram_peak_mb,ram_peak_mb,load_ms,note,error
+2026-12-13 16:27:59,boundary-model,qwen/qwen3.6-35b-a3b,Q4_K_M,4096,max,большая модель,26,64,63,1249,5105,16.597510373443985,12247,17855,7040,модель больше VRAM: частичный offload,
+2026-12-13 16:27:45,boundary-ctx,qwen/qwen3-1.7b,Q6_K,4096,max,prompt≈5000,0,0,0,0,0,0.0,0,0,934,граница: отказ,"The number of tokens to keep from the initial prompt is greater than the context length (n_keep: 8370>= n_ctx: 4096). Try to load the model with a larger context length, or provide a shorter input."
+2026-12-13 16:27:44,boundary-ctx,qwen/qwen3-1.7b,Q6_K,4096,max,prompt≈1000,1700,8,1,376,418,190.47619047619048,3066,7197,934,граница: ответ,
+2026-12-13 16:27:41,offload,qwen/qwen3-1.7b,Q6_K,4096,max,gpu=max,39,32,1,96,330,136.75213675213675,3031,7162,960,offload sweep,
+2026-12-13 16:27:39,offload,qwen/qwen3-1.7b,Q6_K,4096,0.5,gpu=0.5,39,32,1,285,1058,41.39715394566623,2248,7546,941,offload sweep,
+2026-12-13 16:27:36,offload,qwen/qwen3-1.7b,Q6_K,4096,off,gpu=off,39,32,1,511,1973,21.887824897400822,1230,7480,898,offload sweep,
+2026-12-13 16:27:30,ctx,qwen/qwen3-1.7b,Q6_K,32768,max,ctx=32k,27,64,1,103,591,131.14754098360655,6191,7249,991,context sweep,
+2026-12-13 16:27:28,ctx,qwen/qwen3-1.7b,Q6_K,16384,max,ctx=16k,27,64,1,97,587,130.6122448979592,4385,7191,936,context sweep,
+2026-12-13 16:27:25,ctx,qwen/qwen3-1.7b,Q6_K,8192,max,ctx=8k,27,64,1,101,599,128.5140562248996,3487,7237,936,context sweep,
+2026-12-13 16:27:23,ctx,qwen/qwen3-1.7b,Q6_K,4096,max,ctx=4k,27,64,1,116,616,128.0,3035,7246,1030,context sweep,
+2026-12-13 16:27:20,ctx,qwen/qwen3-1.7b,Q6_K,2048,max,ctx=2k,27,64,1,93,593,128.0,2798,7111,947,context sweep,
+2026-12-13 16:27:08,run,qwen/qwen3-1.7b,Q6_K,4096,max,long,2236,128,1,482,1570,117.6470588235294,3063,7266,951,стриминг,
+2026-12-13 16:27:07,run,qwen/qwen3-1.7b,Q6_K,4096,max,medium,39,256,1,114,2168,124.634858812074,3035,7329,951,стриминг,
+2026-12-13 16:27:04,run,qwen/qwen3-1.7b,Q6_K,4096,max,short,28,52,1,104,501,130.9823677581864,3028,7322,951,стриминг,
