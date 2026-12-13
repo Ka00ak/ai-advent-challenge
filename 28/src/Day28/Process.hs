@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module Day27.Process
+module Day28.Process
   ( runCmd
   , runCmdTimeout
   , stripAnsi

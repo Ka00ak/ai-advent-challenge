@@ -1,12 +1,13 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module Day27.Lms
+module Day28.Lms
   ( listModels
   , lmsLoad
   , lmsLoadStreaming
   , lmsUnload
   , lmsPs
   , PsEntry (..)
+  , makeIdent
   ) where
 
 import Control.Concurrent (threadDelay)
@@ -21,12 +22,12 @@ import qualified Data.Text as T
 import Data.Text.Encoding (decodeUtf8With, encodeUtf8)
 import Data.Text.Encoding.Error (lenientDecode)
 import qualified Data.ByteString as BS
-import Day27.Config (Config (..))
-import Day27.Process (parseLoadedMs, runCmd, runCmdTimeout, stripAnsi, tshow)
-import Day27.Types
+import Day28.Config (Config (..))
+import Day28.Process (parseLoadedMs, runCmd, runCmdTimeout, stripAnsi, tshow)
+import Day28.Types
 import GHC.Clock (getMonotonicTimeNSec)
 import System.Exit (ExitCode (..))
-import System.IO (Handle, hClose)
+import System.IO (hClose)
 import System.Process
 
 data RawModel = RawModel
@@ -261,3 +262,15 @@ lmsUnload cfg target = do
   pure $ case ec of
     ExitSuccess -> Right (T.strip (out <> "\n" <> err))
     _ -> Left (T.strip (out <> "\n" <> err))
+
+-- | Stable LM Studio identifier for a model + context + GPU-offload choice.
+makeIdent :: Text -> Int -> Text -> Text
+makeIdent model ctx gpu =
+  "d28-"
+    <> sanitize model
+    <> "-c"
+    <> T.pack (show ctx)
+    <> "-g"
+    <> sanitize gpu
+  where
+    sanitize = T.map (\c -> if c `elem` ("abcdefghijklmnopqrstuvwxyz0123456789" :: String) then c else '-') . T.toLower

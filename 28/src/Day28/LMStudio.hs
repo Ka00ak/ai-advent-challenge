@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module Day27.LMStudio
+module Day28.LMStudio
   ( LmClient (..)
   , ChatStats (..)
   , LmHttpError (..)
@@ -22,8 +22,8 @@ import Data.Text.Encoding (decodeUtf8With, encodeUtf8)
 import Data.Text.Encoding.Error (lenientDecode)
 import Data.Word (Word64)
 import qualified Data.ByteString as BS
-import Day27.Config (Config (..))
-import Day27.Types (ChatTurn (..))
+import Day28.Config (Config (..))
+import Day28.Types (ChatTurn (..))
 import GHC.Clock (getMonotonicTimeNSec)
 import Network.HTTP.Client
 import Network.HTTP.Types.Status (statusCode)
