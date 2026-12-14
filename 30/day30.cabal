@@ -1,0 +1,45 @@
+cabal-version:      2.4
+name:               day30
+version:            0.1.0.0
+synopsis:           Day 30 - hybrid local + cloud router with deterministic validation
+build-type:         Simple
+
+executable day30
+  main-is:          Main.hs
+  hs-source-dirs:   app, src
+  other-modules:    Day30.Types
+                    Day30.Config
+                    Day30.Process
+                    Day30.Lms
+                    Day30.Proxy
+                    Day30.ApiLog
+                    Day30.Router
+                    Day30.Validation
+                    Day30.Tasks
+                    Day30.Hybrid
+                    Day30.Store
+                    Day30.Page
+                    Day30.Web
+  build-depends:    base >=4.17 && <5
+                  , aeson
+                  , async
+                  , bytestring
+                  , containers
+                  , directory
+                  , filepath
+                  , http-client
+                  , http-client-tls
+                  , http-types
+                  , lucid
+                  , process
+                  , scotty
+                  , stm
+                  , text
+                  , time
+                  , vector
+                  , wai
+                  , wai-websockets
+                  , warp
+                  , websockets
+  default-language: Haskell2010
+  ghc-options:      -Wall -threaded -rtsopts "-with-rtsopts=-N"
