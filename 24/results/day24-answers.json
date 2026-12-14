@@ -1,6 +1,6 @@
 {
   "app": "Day 24 — Citations & Anti-Hallucination",
-  "created_at": "2026-12-07T00:14:19.588639849+07:00",
+  "created_at": "2026-12-07T16:42:52.378430381+07:00",
   "model": "deepseek-chat",
   "strategy": "fixed",
   "variant": "hybrid",
@@ -21,7 +21,7 @@
       "exact": true,
       "answer": {
         "question": "Какая функция собирает документ результата планировщика?",
-        "answer": "Документ результата планировщика собирает функция `scheduler::build_result` (её вызывает `run_scheduler_job`).",
+        "answer": "Документ результата планировщика собирает функция `scheduler::build_result` (вызывается из `run_scheduler_job`).",
         "refused": false,
         "refusal_reason": null,
         "clarification": "",
@@ -192,18 +192,18 @@
         ],
         "max_score": 0.8492,
         "threshold": 0.42,
-        "retrieval_ms": 19,
-        "latency_ms": 988,
+        "retrieval_ms": 28,
+        "latency_ms": 2620,
         "model": "deepseek-chat",
         "usage": {
-          "completion_tokens": 126,
+          "completion_tokens": 127,
           "prompt_cache_hit_tokens": 1664,
           "prompt_cache_miss_tokens": 148,
           "prompt_tokens": 1812,
           "prompt_tokens_details": {
             "cached_tokens": 1664
           },
-          "total_tokens": 1938
+          "total_tokens": 1939
         },
         "parse_error": null
       },
@@ -262,7 +262,7 @@
             "source": "documents/20-orchestration.md",
             "title": "День 20 — оркестрация MCP: несколько серверов, маршрутизация и отказоустойчивость",
             "section": "Отказоустойчивость",
-            "quote": "Схема исчезает из запроса; прямой вызов\n   возвращает ошибку «отключён пользователем».",
+            "quote": "прямой вызов\n   возвращает ошибку «отключён пользователем»",
             "verified": true
           },
           {
@@ -271,7 +271,7 @@
             "source": "documents/20-readme.md",
             "title": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
             "section": "Режимы инструментов и сбои",
-            "quote": "`выкл` | схема исчезает из запроса к модели, прямой вызов возвращает ошибку «отключён пользователем»",
+            "quote": "прямой вызов возвращает ошибку «отключён пользователем»",
             "verified": true
           },
           {
@@ -280,7 +280,7 @@
             "source": "documents/19-pipeline.md",
             "title": "День 19 — пайплайн из MCP-инструментов через LLM",
             "section": "Пауза, отмена и поколения",
-            "quote": "`выкл` | нет | ошибка «отключён пользователем» | остановка на шаге с этой ошибкой",
+            "quote": "ошибка «отключён пользователем»",
             "verified": true
           }
         ],
@@ -412,18 +412,18 @@
         ],
         "max_score": 1.0,
         "threshold": 0.42,
-        "retrieval_ms": 23,
-        "latency_ms": 1073,
+        "retrieval_ms": 41,
+        "latency_ms": 2164,
         "model": "deepseek-chat",
         "usage": {
-          "completion_tokens": 174,
-          "prompt_cache_hit_tokens": 0,
-          "prompt_cache_miss_tokens": 1439,
+          "completion_tokens": 131,
+          "prompt_cache_hit_tokens": 1280,
+          "prompt_cache_miss_tokens": 159,
           "prompt_tokens": 1439,
           "prompt_tokens_details": {
-            "cached_tokens": 0
+            "cached_tokens": 1280
           },
-          "total_tokens": 1613
+          "total_tokens": 1570
         },
         "parse_error": null
       },
@@ -619,8 +619,8 @@
         ],
         "max_score": 0.8712,
         "threshold": 0.42,
-        "retrieval_ms": 43,
-        "latency_ms": 996,
+        "retrieval_ms": 28,
+        "latency_ms": 1856,
         "model": "deepseek-chat",
         "usage": {
           "completion_tokens": 99,
@@ -651,7 +651,7 @@
       "exact": true,
       "answer": {
         "question": "Как называется квалифицированное имя второго инструмента fixture_echo?",
-        "answer": "Квалифицированное имя второго инструмента fixture_echo — `beta__fixture_echo`. В источнике приведён пример: если `alpha` и `beta` оба объявляют `fixture_echo`, модель видит `fixture_echo` и `beta__fixture_echo`.",
+        "answer": "Квалифицированное имя второго инструмента fixture_echo — `beta__fixture_echo`.",
         "refused": false,
         "refusal_reason": null,
         "clarification": "",
@@ -823,18 +823,18 @@
         ],
         "max_score": 0.9057,
         "threshold": 0.42,
-        "retrieval_ms": 25,
-        "latency_ms": 1099,
+        "retrieval_ms": 36,
+        "latency_ms": 1702,
         "model": "deepseek-chat",
         "usage": {
-          "completion_tokens": 142,
+          "completion_tokens": 98,
           "prompt_cache_hit_tokens": 1536,
           "prompt_cache_miss_tokens": 238,
           "prompt_tokens": 1774,
           "prompt_tokens_details": {
             "cached_tokens": 1536
           },
-          "total_tokens": 1916
+          "total_tokens": 1872
         },
         "parse_error": null
       },
@@ -857,7 +857,7 @@
       "exact": true,
       "answer": {
         "question": "Какие инструменты предоставляет MCP-сервер results?",
-        "answer": "MCP-сервер results (локальный MCP-сервер файлов планировщика) предоставляет три инструмента: `results_save`, `results_read`, `results_list`.",
+        "answer": "MCP-сервер results предоставляет три инструмента: `results_save`, `results_read`, `results_list`.",
         "refused": false,
         "refusal_reason": null,
         "clarification": "",
@@ -1035,18 +1035,18 @@
         ],
         "max_score": 0.9706,
         "threshold": 0.42,
-        "retrieval_ms": 28,
-        "latency_ms": 1097,
+        "retrieval_ms": 24,
+        "latency_ms": 2125,
         "model": "deepseek-chat",
         "usage": {
-          "completion_tokens": 130,
+          "completion_tokens": 115,
           "prompt_cache_hit_tokens": 1536,
           "prompt_cache_miss_tokens": 238,
           "prompt_tokens": 1774,
           "prompt_tokens_details": {
             "cached_tokens": 1536
           },
-          "total_tokens": 1904
+          "total_tokens": 1889
         },
         "parse_error": null
       },
@@ -1069,7 +1069,7 @@
       "exact": false,
       "answer": {
         "question": "Из каких трёх шагов состоит пайплайн Дня 19?",
-        "answer": "Пайплайн Дня 19 состоит из трёх шагов: шаг 1 — LLM вызывает news_search и получает статьи; шаг 2 — LLM вызывает news_summarize × N и получает саммари; шаг 3 — LLM вызывает results_save, который сохраняет один Markdown-файл.",
+        "answer": "Пайплайн Дня 19 состоит из трёх шагов: шаг 1 — LLM вызывает news_search и получает статьи; шаг 2 — LLM вызывает news_summarize × N и получает саммари; шаг 3 — LLM вызывает results_save и получает один Markdown-файл.",
         "refused": false,
         "refusal_reason": null,
         "clarification": "",
@@ -1081,14 +1081,6 @@
             "section": "День 19 — пайплайн из MCP-инструментов через LLM",
             "rank": 1,
             "score": 1.0
-          },
-          {
-            "chunk_id": "fixed-0055",
-            "source": "documents/20-orchestration.md",
-            "title": "День 20 — оркестрация MCP: несколько серверов, маршрутизация и отказоустойчивость",
-            "section": "День 20 — оркестрация MCP: несколько серверов, маршрутизация и отказоустойчивость",
-            "rank": 2,
-            "score": 0.6155
           }
         ],
         "citations": [
@@ -1099,15 +1091,6 @@
             "title": "День 19 — пайплайн из MCP-инструментов через LLM",
             "section": "День 19 — пайплайн из MCP-инструментов через LLM",
             "quote": "шаг 1: LLM → news_search ──► статьи\nшаг 2: LLM → news_summarize × N ──► саммари\nшаг 3: LLM → results_save ──► один Markdown-файл",
-            "verified": true
-          },
-          {
-            "source_index": 2,
-            "chunk_id": "fixed-0055",
-            "source": "documents/20-orchestration.md",
-            "title": "День 20 — оркестрация MCP: несколько серверов, маршрутизация и отказоустойчивость",
-            "section": "День 20 — оркестрация MCP: несколько серверов, маршрутизация и отказоустойчивость",
-            "quote": "вместо одной последовательной цепочки\n`news_search → news_summarize → results_save`",
             "verified": true
           }
         ],
@@ -1257,18 +1240,18 @@
         ],
         "max_score": 1.0,
         "threshold": 0.42,
-        "retrieval_ms": 22,
-        "latency_ms": 1120,
+        "retrieval_ms": 27,
+        "latency_ms": 1817,
         "model": "deepseek-chat",
         "usage": {
-          "completion_tokens": 202,
+          "completion_tokens": 167,
           "prompt_cache_hit_tokens": 1536,
           "prompt_cache_miss_tokens": 243,
           "prompt_tokens": 1779,
           "prompt_tokens_details": {
             "cached_tokens": 1536
           },
-          "total_tokens": 1981
+          "total_tokens": 1946
         },
         "parse_error": null
       },
@@ -1463,8 +1446,8 @@
         ],
         "max_score": 0.7564,
         "threshold": 0.42,
-        "retrieval_ms": 31,
-        "latency_ms": 857,
+        "retrieval_ms": 43,
+        "latency_ms": 1797,
         "model": "deepseek-chat",
         "usage": {
           "completion_tokens": 77,
@@ -1497,7 +1480,7 @@
       "exact": false,
       "answer": {
         "question": "Как выглядит формула IDF в hashed TF-IDF?",
-        "answer": "В hashed TF-IDF формула IDF имеет вид: idf(t) = ln((N + 1) / (df(t) + 1)) + 1. Вес термина считается как w(t, d) = tf(t, d) * idf(t), а признак хешируется в фиксированное измерение: v[h(t)] += sign(t) * w(t, d).",
+        "answer": "В hashed TF-IDF формула IDF имеет вид: idf(t) = ln((N + 1) / (df(t) + 1)) + 1. Вес термина вычисляется как w(t, d) = tf(t, d) * idf(t), а признак хешируется в фиксированное измерение со знаком: v[h(t)] += sign(t) * w(t, d).",
         "refused": false,
         "refusal_reason": null,
         "clarification": "",
@@ -1602,18 +1585,18 @@
         ],
         "max_score": 1.0,
         "threshold": 0.42,
-        "retrieval_ms": 28,
-        "latency_ms": 1168,
+        "retrieval_ms": 27,
+        "latency_ms": 1976,
         "model": "deepseek-chat",
         "usage": {
-          "completion_tokens": 198,
+          "completion_tokens": 201,
           "prompt_cache_hit_tokens": 640,
           "prompt_cache_miss_tokens": 234,
           "prompt_tokens": 874,
           "prompt_tokens_details": {
             "cached_tokens": 640
           },
-          "total_tokens": 1072
+          "total_tokens": 1075
         },
         "parse_error": null
       },
@@ -1672,7 +1655,7 @@
             "source": "documents/20-readme.md",
             "title": "День 20 — оркестрация MCP в TUI (Rust + ratatui)",
             "section": "Планировщик фоновых задач",
-            "quote": "интервал проверяется\n  при старте: целое число от 1 до 1440 минут",
+            "quote": "интервал проверяется\n  при старте: целое число от 1 до 1440 минут;",
             "verified": true
           }
         ],
@@ -1821,18 +1804,18 @@
         ],
         "max_score": 0.7801,
         "threshold": 0.42,
-        "retrieval_ms": 53,
-        "latency_ms": 951,
+        "retrieval_ms": 28,
+        "latency_ms": 1648,
         "model": "deepseek-chat",
         "usage": {
-          "completion_tokens": 111,
+          "completion_tokens": 112,
           "prompt_cache_hit_tokens": 1536,
           "prompt_cache_miss_tokens": 212,
           "prompt_tokens": 1748,
           "prompt_tokens_details": {
             "cached_tokens": 1536
           },
-          "total_tokens": 1859
+          "total_tokens": 1860
         },
         "parse_error": null
       },
@@ -2042,8 +2025,8 @@
         ],
         "max_score": 0.77,
         "threshold": 0.42,
-        "retrieval_ms": 26,
-        "latency_ms": 1239,
+        "retrieval_ms": 29,
+        "latency_ms": 1810,
         "model": "deepseek-chat",
         "usage": {
           "completion_tokens": 151,
@@ -2072,7 +2055,7 @@
     "meaning_supported": 10,
     "refused": 0,
     "errors": 0,
-    "verified_quotes": 17,
+    "verified_quotes": 16,
     "unverified_quotes": 0,
     "unverified_rate": 0.0
   }
